@@ -6,3 +6,5 @@ Thumbs.db
 venv/
 design/
 data/cme_uploads/_tmp_*.xls*
+.sync_env
+sync.log

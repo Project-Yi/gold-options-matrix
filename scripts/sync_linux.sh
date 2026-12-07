@@ -16,6 +16,16 @@ if ! flock -n 9; then
 fi
 
 cd "${REPO_DIR}"
+export PATH="${HOME}/miniconda3/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+
+# Optional local environment file (gitignored), e.g. for http_proxy / https_proxy in cron
+if [[ -f "${REPO_DIR}/.sync_env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${REPO_DIR}/.sync_env"
+  set +a
+fi
+
 echo "=== [$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')] Sync Start ==="
 
 # 1. Sync latest main branch (including any GitHub Actions commits)
