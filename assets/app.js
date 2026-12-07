@@ -38,14 +38,14 @@
     shfe: [
       { id: "raw", label: "沪金原价(元/g)", dec: 0 },
       { id: "spot", label: "折现(元/g)", dec: 0 },
-      { id: "etf518880", label: "折算黄金ETF 华安", dec: 2 },
       { id: "xau", label: "折国际($/oz)", dec: 0 },
+      { id: "etf518880", label: "折黄金ETF 华安", dec: 2 },
     ],
     cme: [
       { id: "raw", label: "COMEX期价($)", dec: 0 },
       { id: "spot", label: "折现($/oz)", dec: 0 },
       { id: "cny_g", label: "折国内(元/g)", dec: 0 },
-      { id: "etf518880", label: "折算黄金ETF 华安", dec: 2 },
+      { id: "etf518880", label: "折黄金ETF 华安", dec: 2 },
     ],
   };
 
