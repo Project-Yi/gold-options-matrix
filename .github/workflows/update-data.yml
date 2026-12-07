@@ -23,32 +23,55 @@ jobs:
   fetch-and-commit:
     if: >-
       github.actor != 'github-actions[bot]' &&
-      !startsWith(github.event.head_commit.message, 'chore(sync):') &&
-      (
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'push' && (
-          contains(toJSON(github.event.commits), 'cme_uploads/') ||
-          contains(toJSON(github.event.commits), 'VoiDetailsForProduct')
-        ))
-      )
+      !startsWith(github.event.head_commit.message, 'chore(sync):')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether to run data pipeline
+        id: check
+        run: |
+          if [[ "${{ github.event_name }}" == "schedule" || "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Trigger: ${{ github.event_name }} -> will run data pipeline."
+            exit 0
+          fi
+          BEFORE="${{ github.event.before }}"
+          AFTER="${{ github.sha }}"
+          if [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]]; then
+            CHANGED="$(git diff --name-only "$BEFORE" "$AFTER" || true)"
+          else
+            CHANGED="$(git diff --name-only HEAD~1 HEAD || true)"
+          fi
+          echo "Changed files:"
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -Eq '(^data/cme_uploads/|VoiDetailsForProduct)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Detected CME upload change -> will run data pipeline."
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Pure UI/code change -> skipping data pipeline."
+          fi
 
       - name: Set up Python
+        if: steps.check.outputs.run == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Install dependencies
+        if: steps.check.outputs.run == 'true'
         run: pip install -r requirements.txt
 
       - name: Run gold options data pipeline
+        if: steps.check.outputs.run == 'true'
         run: python scripts/fetch_data.py --cme-days 4
 
       - name: Commit updated data & auto-prefixed CME archive
+        if: steps.check.outputs.run == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
