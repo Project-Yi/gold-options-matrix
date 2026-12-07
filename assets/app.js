@@ -13,7 +13,10 @@
     source: "shfe",          // 'shfe' | 'cme'
     contractCode: null,
     unitMode: "raw",         // depends on source
-    strikeRange: null,       // { key: "src:code", minIdx, maxIdx }
+    strikeRange: null,       // { key: "src:code", anchorSpot, minIdx, maxIdx }
+    wingVisible: [],         // currently displayed strikes on left dual-wing chart
+    wingActiveStrike: null,  // currently pinned strike on click/tap (toggle off on same strike)
+    wingTapBound: false,
     t1Series: "shfe",        // 'shfe' | 'etf518880' | 'gc'
     t2Source: "shfe",        // 'shfe' | 'gc'
     t34Source: "shfe",       // 'shfe' | 'cme'
@@ -247,6 +250,7 @@
       btn.title = `${code} | 到期: ${c.expiry || "--"} | 总存量: ${fmtInt(c.total_oi)}`;
       btn.addEventListener("click", () => {
         state.contractCode = code;
+        state.wingActiveStrike = null;
         renderContractControls();
         renderWingPanel();
       });
@@ -451,6 +455,7 @@
     state.strikeRange.minIdx = startIdx;
     state.strikeRange.maxIdx = endIdx;
     const visible = pool.slice(startIdx, endIdx + 1);
+    state.wingVisible = visible;
 
     const minSlider = document.getElementById("strike-min");
     const maxSlider = document.getElementById("strike-max");
@@ -626,6 +631,10 @@
     if (!charts.wing) {
       charts.wing = echarts.init(chartEl);
     }
+    if (!state.wingTapBound) {
+      bindWingTapHandler(chartEl);
+      state.wingTapBound = true;
+    }
 
     const markLines = buildMarkLines();
     const isNarrow = window.innerWidth < 680;
@@ -662,9 +671,26 @@
       ],
       tooltip: {
         trigger: "axis",
+        triggerOn: "none",
+        confine: true,
         axisPointer: {
           type: "line",
           lineStyle: { color: "#7a756b", type: "dashed", width: 1 },
+        },
+        position: (point, _params, _dom, _rect, size) => {
+          const viewW = size.viewSize[0];
+          const viewH = size.viewSize[1];
+          const boxW = size.contentSize[0];
+          const boxH = size.contentSize[1];
+          if (viewW < 680) {
+            const x = Math.max(8, Math.min(viewW - boxW - 8, (viewW - boxW) / 2));
+            const yAbove = point[1] - boxH - 14;
+            const y = yAbove >= 84 ? yAbove : Math.min(viewH - boxH - 10, point[1] + 16);
+            return [x, Math.max(8, y)];
+          }
+          const x = point[0] + boxW + 20 <= viewW ? point[0] + 14 : Math.max(8, point[0] - boxW - 14);
+          const y = Math.max(12, Math.min(viewH - boxH - 12, point[1] - boxH / 2));
+          return [x, y];
         },
         backgroundColor: "rgba(32, 30, 27, 0.94)",
         borderColor: "#575249",
@@ -699,10 +725,16 @@
                   <div>成交: ${fmtInt(row.put_vol)}${row.put_iv ? ` · IV ${row.put_iv}%` : ""}</div>
                 </div>
               </div>
+              <div style="margin-top:5px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.12);font-size:10.5px;color:#a8a296;text-align:center;">
+                再点同一价位关闭 · 点击其他价位切换
+              </div>
             </div>`;
         },
       },
-      axisPointer: { link: [{ yAxisIndex: "all" }] },
+      axisPointer: {
+        link: [{ yAxisIndex: "all" }],
+        triggerOn: "none",
+      },
       grid: [
         { left: leftPad, right: "52.5%", top: 84, bottom: 44, containLabel: false },
         { left: "54.5%", right: 14, top: 84, bottom: 44, containLabel: false },
@@ -878,6 +910,84 @@
     } else {
       charts.wing.setOption(option, true);
     }
+
+    // Re-sync pinned tooltip if active strike is still inside visible range (e.g. after 30s live tick or unit change)
+    if (state.wingActiveStrike != null) {
+      const activeIdx = visible.findIndex((s) => s.strike === state.wingActiveStrike);
+      if (activeIdx >= 0) {
+        charts.wing.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: activeIdx });
+      } else {
+        hideWingTip();
+      }
+    }
+  }
+
+  function hideWingTip() {
+    state.wingActiveStrike = null;
+    if (charts.wing) {
+      charts.wing.dispatchAction({ type: "hideTip" });
+      charts.wing.dispatchAction({ type: "updateAxisPointer", currTrigger: "leave" });
+    }
+  }
+
+  function showWingTip(idx) {
+    const visible = state.wingVisible || [];
+    if (!charts.wing || idx < 0 || idx >= visible.length) return;
+    state.wingActiveStrike = visible[idx].strike;
+    charts.wing.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: idx });
+  }
+
+  /**
+   * Click/tap-to-toggle interaction on the dual-wing chart:
+   * - Scrolling / dragging (> 10px) NEVER triggers the tooltip.
+   * - Tapping a strike shows its Call/Put details.
+   * - Tapping a different strike switches directly to the new strike.
+   * - Tapping the SAME strike again closes the tooltip cleanly.
+   */
+  function bindWingTapHandler(chartEl) {
+    let down = null;
+    chartEl.addEventListener("pointerdown", (e) => {
+      if (!e.isPrimary) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      down = { id: e.pointerId, x: e.clientX, y: e.clientY, time: Date.now() };
+    });
+    chartEl.addEventListener("pointercancel", () => {
+      down = null;
+    });
+    chartEl.addEventListener("pointerup", (e) => {
+      if (!down || e.pointerId !== down.id) return;
+      const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      const elapsed = Date.now() - down.time;
+      down = null;
+      // Ignore scrolls / swipes / long presses so phone scrolling stays completely unobstructed
+      if (dist > 10 || elapsed > 550) return;
+      if (!charts.wing || !state.wingVisible || !state.wingVisible.length) return;
+
+      const rect = chartEl.getBoundingClientRect();
+      const offsetY = e.clientY - rect.top;
+      // Only trigger inside the plot vertical band (grid top=84, bottom=44); tapping header/footer closes open tip
+      if (offsetY < 80 || offsetY > rect.height - 40) {
+        if (state.wingActiveStrike != null) hideWingTip();
+        return;
+      }
+
+      // Use canonical 2D convertFromPixel on gridIndex 0 (both Call & Put grids share identical Y bounds),
+      // so tapping Call wing, Put wing, or Y-axis strike labels all map to the exact strike row.
+      const probeX = Math.max(60, rect.width * 0.25);
+      const pt = charts.wing.convertFromPixel({ gridIndex: 0 }, [probeX, offsetY]);
+      const idx = Array.isArray(pt) ? Math.round(Number(pt[1])) : NaN;
+      if (!Number.isFinite(idx) || idx < 0 || idx >= state.wingVisible.length) {
+        if (state.wingActiveStrike != null) hideWingTip();
+        return;
+      }
+
+      const tappedStrike = state.wingVisible[idx].strike;
+      if (state.wingActiveStrike === tappedStrike) {
+        hideWingTip();
+      } else {
+        showWingTip(idx);
+      }
+    });
   }
 
   // ---------- Right Column Trend Charts ----------
@@ -2191,6 +2301,7 @@
         if (src === state.source) return;
         state.source = src;
         state.contractCode = null;
+        state.wingActiveStrike = null;
         state.unitMode = UNIT_CONFIG[src][0].id;
 
         document.querySelectorAll(".source-btn").forEach((b) =>
@@ -2217,6 +2328,7 @@
 
     document.getElementById("contract-select").addEventListener("change", (e) => {
       state.contractCode = e.target.value;
+      state.wingActiveStrike = null;
       renderContractControls();
       renderWingPanel();
     });
@@ -2249,6 +2361,7 @@
         maxVal = Math.min(maxPossible, minVal + minGap);
         maxSlider.value = String(maxVal);
       }
+      state.wingActiveStrike = null;
       state.strikeRange = {
         key: rangeKey,
         anchorSpot,
@@ -2261,6 +2374,7 @@
     maxSlider.addEventListener("input", () => onDualRangeInput("max"));
 
     document.getElementById("btn-range-reset").addEventListener("click", () => {
+      state.wingActiveStrike = null;
       state.strikeRange = null;
       renderWingPanel(true);
     });

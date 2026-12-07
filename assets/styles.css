@@ -650,6 +650,12 @@ html, body {
 .wing-chart-box {
   width: 100%;
   height: 780px;
+  cursor: pointer;
+  touch-action: pan-y !important;
+}
+
+.wing-chart-box canvas {
+  touch-action: pan-y !important;
 }
 
 .wing-footer-legend {

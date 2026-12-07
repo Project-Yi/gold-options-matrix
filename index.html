@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
   <link rel="apple-touch-icon" href="./assets/icon.svg" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./assets/styles.css?v=20261207f" />
+  <link rel="stylesheet" href="./assets/styles.css?v=20261207g" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"
           onerror="this.onerror=null;this.src='https://registry.npmmirror.com/echarts/5.5.1/files/dist/echarts.min.js';"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"
@@ -211,7 +211,7 @@
               <span class="legend-dot"><i class="swatch-bar-pos"></i>加仓（+变动，下轴向右）</span>
               <span class="legend-dot"><i class="swatch-bar-neg"></i>减仓（-变动，下轴向左）</span>
             </div>
-            <span id="wing-unit-hint">可切换上方单位对期权分布行权价进行折算</span>
+            <span id="wing-unit-hint">点击任意行权价查看详情（再点同价位关闭） · 可切换上方单位折算</span>
           </div>
         </div>
       </div>
@@ -343,14 +343,34 @@
         <button class="modal-close" data-close="modal-guide">&times;</button>
       </div>
       <div class="modal-body">
-        <h4>1. 怎么看左图某价位的「存量」「加仓」「减仓」？</h4>
+        <h4>1. 某价位的「存量」「加仓」「减仓」分别表示什么？对当前金价有什么影响？</h4>
+        <p style="margin:4px 0 8px;">
+          核心传导机制：期权卖方（主要是做市商和大型机构）手里持有大量合约，为了不赌单边方向，会随着金价波动在期货/现货市场同步买卖黄金做对冲——因此期权筹码分布会实实在在牵制或助推<strong>当前金价</strong>。针对<strong>无杠杆黄金ETF 华安</strong>投资，可按下面三步解读：
+        </p>
         <ul>
-          <li><strong>存量（红橙折线 / OI）</strong>：截至上一交易日收盘清算，在该行权价上<strong>尚未平仓的期权合约总数</strong>，代表市场资金在此价位累计沉淀的“筹码厚度”与博弈权重。存量越高，该价位对金价的牵制或支撑意义越强。</li>
-          <li><strong>加仓（青绿柱向右 / +变动）</strong>：该行权价的未平仓合约数较上一交易日<strong>净增加</strong>，表示有<strong>新资金正在此价位开新仓布局或追加筹码</strong>。上方 Call 大幅加仓往往意味着资金建立新压力位或上移看涨目标；下方 Put 大幅加仓说明机构在该价位加码保护防线或卖出看跌兜底（急跌中骤增也反映避险升温）。</li>
-          <li><strong>减仓（青绿柱向左 / -变动）</strong>：该行权价的未平仓合约数较上一交易日<strong>净减少</strong>，表示原有持仓资金正在此价位<strong>平仓了结（止盈/止损）或向其他价位换仓</strong>。原阻力位 Call 明显减仓常意味着上方压制减弱；原支撑位 Put 明显减仓则提示原有防线筹码撤离。</li>
-          <li><strong>阻力墙（Call Wall）</strong>：当前价格上方 Call 存量最高的 1~2 个行权价。卖方/做市商在价格逼近时会形成压制，适合作为阶段性分批止盈或暂缓追高的参考区。</li>
-          <li><strong>支撑墙（Put Wall）</strong>：当前价格下方 Put 存量最高的 1~2 个行权价。往往代表机构愿意兜底或对冲的防线，适合作为中长线分批低吸参考区。</li>
-          <li><strong>真突破信号（移仓 Roll-up）</strong>：若金价逼近 Call Wall 时，<strong>原 Call Wall 青绿柱向左（减仓）</strong>且<strong>更高行权价 Call 青绿柱大幅向右（加仓）</strong>，说明多头正在上移目标位，趋势有望延续而非见顶。</li>
+          <li>
+            <strong>① 存量（红橙折线 / OI）—— 决定当前金价的“天花板”与“地板”</strong><br />
+            指截至上一收盘清算日，在该行权价上尚未平仓的合约总数，代表资金累计沉淀的“筹码厚度”。<br />
+            · <strong>当前金价上方的 Call 高存量（阻力墙 Call Wall）</strong>：金价越逼近这里，卖方越倾向于逢高卖出黄金对冲，叠加获利盘兑现，导致金价涨到这里容易<strong>涨速放缓、受阻震荡甚至阶段回踩</strong>。无杠杆持仓<strong>避免在紧贴巨量 Call 墙时盲目重仓追高</strong>。<br />
+            · <strong>当前金价下方的 Put 高存量（支撑墙 Put Wall）</strong>：金价跌向这里时，机构回补空单与抄底承接盘增多，为金价提供缓冲垫，跌幅易收窄企稳，往往是<strong>无杠杆分批低吸/定投加码的参考区</strong>。
+          </li>
+          <li>
+            <strong>② 加仓（青绿柱向右 / +变动）—— 透露大资金对当前金价的最新态度</strong><br />
+            指该行权价的未平仓合约较前一日<strong>净增加</strong>，表示有新资金进场开新仓布局。<br />
+            · <strong>高于现价处 Call 大幅加仓</strong>：若伴随金价稳步走高，说明资金在押注更高目标位或上移防线，<strong>上涨空间被打开、当前金价易受向上“引力”牵引</strong>，无杠杆底仓宜拿稳别过早卖飞。<br />
+            · <strong>低于现价处 Put 大幅加仓</strong>：金价温和震荡/缓涨时，多为机构卖出 Put 兜底或建立安全垫，<strong>下方托底增强</strong>；但若在金价急跌中突然暴增，反映市场恐慌买保险，<strong>短线金价仍有惯性下探风险</strong>，低吸宜等急跌放缓再分批进场。<br />
+            · <strong>贴近现价（平值附近）Call 与 Put 同时大幅加仓</strong>：多空在现价激烈博弈蓄势，<strong>当前金价短期面临方向性大波动（变盘前兆）</strong>，可等方向明朗后再调仓。
+          </li>
+          <li>
+            <strong>③ 减仓（青绿柱向左 / -变动）—— 提示原有压力或支撑正在失效</strong><br />
+            指该行权价的未平仓合约较前一日<strong>净减少</strong>，表示原有资金正在平仓离场（止盈/止损）或换仓到其他价位。<br />
+            · <strong>上方原阻力墙（Call）明显减仓</strong>：说明压制金价的筹码在撤离（或卖方认输买回黄金回补），<strong>上方压力减轻，当前金价更容易向上突破</strong>。若同时出现<strong>更高价位 Call 大幅加仓（移仓 Roll-up）</strong>，是典型的趋势延续/真突破信号，无杠杆黄金宜坚定持有。<br />
+            · <strong>下方原支撑墙（Put）明显减仓</strong>：说明原有护盘或对冲筹码撤出、防线变薄；若此时金价正走弱，需防跌破原支撑后再下一个台阶，低吸目标应顺势下移。<br />
+            · <strong>大涨后高处 Call 集中减仓（且更高价位无新加仓）</strong>：获利多头兑现离场、追涨动能减弱，<strong>当前金价短期易转入高位横盘或回撤消化</strong>，无杠杆可暂缓追高或小幅阶段止盈。
+          </li>
+          <li>
+            <strong>一句话速记（无杠杆实战）</strong>：<strong>看存量定边界</strong>（上 Call 墙防追高、下 Put 墙找低吸）→ <strong>看加仓辨方向</strong>（高处 Call 加仓=偏强拿住、急跌 Put 暴增=等企稳）→ <strong>看减仓察拐点</strong>（阻力减仓+高处加仓=真突破，支撑减仓=防线松动别急抄底）。
+          </li>
         </ul>
 
         <h4>2. 中长线投资黄金ETF 华安重点看哪些合约？</h4>
@@ -369,6 +389,6 @@
     </div>
   </div>
 
-  <script src="./assets/app.js?v=20261207f"></script>
+  <script src="./assets/app.js?v=20261207g"></script>
 </body>
 </html>
