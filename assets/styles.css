@@ -447,18 +447,17 @@ html, body {
   background: var(--bg-parchment-light);
   border-bottom: 1px solid var(--border-strong);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
 }
 
 .range-box {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
-  min-width: 290px;
+  width: 100%;
+  min-width: 0;
 }
 
 .range-box label {
@@ -466,12 +465,13 @@ html, body {
   font-weight: 600;
   color: var(--text-secondary);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dual-range {
   position: relative;
   flex: 1;
-  min-width: 130px;
+  min-width: 90px;
   height: 22px;
   display: flex;
   align-items: center;
@@ -573,6 +573,7 @@ html, body {
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .range-reset-btn {
@@ -585,6 +586,7 @@ html, body {
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.12s ease;
 }
 
@@ -596,6 +598,9 @@ html, body {
 
 .unit-switcher {
   display: inline-flex;
+  align-self: flex-start;
+  max-width: 100%;
+  flex-wrap: wrap;
   background: #d3cfc4;
   border-radius: 5px;
   padding: 2px;
@@ -970,6 +975,31 @@ html, body {
   .wing-meta-grid,
   .walls-strip {
     grid-template-columns: 1fr;
+  }
+  .wing-controls {
+    padding: 8px 10px;
+  }
+  .range-box {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 8px;
+  }
+  .range-box label {
+    order: 1;
+  }
+  .range-val {
+    order: 2;
+    margin-left: auto;
+    font-size: 11px;
+  }
+  .range-reset-btn {
+    order: 3;
+  }
+  .dual-range {
+    order: 4;
+    flex: 1 0 100%;
+    min-width: 0;
+    height: 26px;
   }
   .wing-chart-box {
     height: 580px;

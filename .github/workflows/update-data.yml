@@ -25,6 +25,7 @@ jobs:
   fetch-and-commit:
     if: >-
       github.actor != 'github-actions[bot]' &&
+      !startsWith(github.event.head_commit.message, 'chore(sync):') &&
       (
         github.event_name == 'schedule' ||
         github.event_name == 'workflow_dispatch' ||
