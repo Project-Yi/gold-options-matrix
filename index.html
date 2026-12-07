@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <meta name="theme-color" content="#d49b27" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="黄金期权矩阵" />
+  <title>黄金期权矩阵 · 黄金ETF 华安 / 沪金 / 伦敦金 / 纽约金</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./assets/styles.css?v=20261207e" />
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"
+          onerror="this.onerror=null;this.src='https://registry.npmmirror.com/echarts/5.5.1/files/dist/echarts.min.js';"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"
+          onerror="this.onerror=null;this.src='https://registry.npmmirror.com/xlsx/0.18.5/files/dist/xlsx.full.min.js';"></script>
+</head>
+<body>
+  <!-- Sticky Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <img src="./assets/icon.svg" alt="Gold Options Matrix" />
+      <div>
+        <div class="brand-title">黄金期权矩阵 · Gold Options</div>
+        <div class="brand-sub">黄金ETF 华安 · 沪金 · 伦敦金 · 纽约金期权筹码与趋势看板</div>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="source-switcher" role="tablist" aria-label="期权数据源切换">
+        <button class="source-btn" id="btn-src-shfe" data-source="shfe">
+          上期所沪金期权 <span class="source-tag">AU · 自动更新</span>
+        </button>
+        <button class="source-btn active" id="btn-src-cme" data-source="cme">
+          芝商所 CME 纽约金期权 <span class="source-tag">OG · 自动更新</span>
+        </button>
+      </div>
+
+      <button class="ghost-btn" id="btn-open-cme" title="打开芝商所 CME 纽约金期权链接，支持粘贴表格或导入 VoiDetailsForProduct.xls">导入芝商所 CME</button>
+      <button class="ghost-btn" id="btn-refresh-live" title="立即刷新 5 项实时金价行情">刷新行情</button>
+      <button class="ghost-btn" id="btn-open-guide">研判指南</button>
+      <span class="live-stamp" id="updated-at"><i class="live-dot" id="live-dot"></i>行情加载中...</span>
+    </div>
+  </header>
+
+  <main class="page-wrap">
+    <!-- Global Multi-Market Price Strip (Raw Native Prices) -->
+    <section class="price-strip" aria-label="全球与国内金价总览">
+      <!-- 1. 黄金ETF 华安 -->
+      <div class="price-card hero-etf">
+        <div class="pc-head">
+          <span class="pc-name">黄金ETF 华安</span>
+          <span class="pc-code">518880.SH</span>
+        </div>
+        <div class="pc-main">
+          <span class="pc-price" id="q-518880-price">--</span>
+          <span class="pc-unit">元/份</span>
+          <span class="pc-chg" id="q-518880-chg">--</span>
+        </div>
+        <div class="pc-sub">
+          <span>今开: <strong id="q-518880-open">--</strong></span>
+          <span>区间: <strong id="q-518880-hl">--</strong></span>
+          <span id="q-518880-date">--</span>
+        </div>
+      </div>
+
+      <!-- 2. 国内沪金主连 -->
+      <div class="price-card">
+        <div class="pc-head">
+          <span class="pc-name">国内沪金期货主连</span>
+          <span class="pc-code">SHFE AU</span>
+        </div>
+        <div class="pc-main">
+          <span class="pc-price" id="q-au0-price">--</span>
+          <span class="pc-unit">元/克</span>
+          <span class="pc-chg" id="q-au0-chg">--</span>
+        </div>
+        <div class="pc-sub">
+          <span>国内期现差: <strong id="q-cn-basis">--</strong></span>
+          <span>区间: <strong id="q-au0-hl">--</strong></span>
+        </div>
+      </div>
+
+      <!-- 3. 国内黄金现货 Au(T+D) -->
+      <div class="price-card">
+        <div class="pc-head">
+          <span class="pc-name">国内现货 Au(T+D)</span>
+          <span class="pc-code">SGE</span>
+        </div>
+        <div class="pc-main">
+          <span class="pc-price" id="q-autd-price">--</span>
+          <span class="pc-unit">元/克</span>
+          <span class="pc-chg" id="q-autd-chg">--</span>
+        </div>
+        <div class="pc-sub">
+          <span>昨收: <strong id="q-autd-prev">--</strong></span>
+          <span>区间: <strong id="q-autd-hl">--</strong></span>
+        </div>
+      </div>
+
+      <!-- 4. 国际伦敦金现货 XAU/USD -->
+      <div class="price-card">
+        <div class="pc-head">
+          <span class="pc-name">国际伦敦金现货</span>
+          <span class="pc-code">XAU/USD</span>
+        </div>
+        <div class="pc-main">
+          <span class="pc-price" id="q-xau-price">--</span>
+          <span class="pc-unit">美元/盎司</span>
+          <span class="pc-chg" id="q-xau-chg">--</span>
+        </div>
+        <div class="pc-sub">
+          <span>昨收: <strong id="q-xau-prev">--</strong></span>
+          <span>区间: <strong id="q-xau-hl">--</strong></span>
+        </div>
+      </div>
+
+      <!-- 5. COMEX 纽约金期货 GC -->
+      <div class="price-card">
+        <div class="pc-head">
+          <span class="pc-name">COMEX 纽约金期货</span>
+          <span class="pc-code">GC</span>
+        </div>
+        <div class="pc-main">
+          <span class="pc-price" id="q-gc-price">--</span>
+          <span class="pc-unit">美元/盎司</span>
+          <span class="pc-chg" id="q-gc-chg">--</span>
+        </div>
+        <div class="pc-sub">
+          <span>国际期现差: <strong id="q-intl-basis">--</strong></span>
+          <span>区间: <strong id="q-gc-hl">--</strong></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main 2-Column Analytical Layout -->
+    <section class="main-grid">
+      <!-- LEFT PANEL: Dual-Wing Call/Put OI & Change Distribution -->
+      <div class="panel-card">
+        <div class="wing-header">
+          <div class="contract-bar">
+            <span class="contract-label">期权合约:</span>
+            <select class="contract-select" id="contract-select" aria-label="选择期权到期合约"></select>
+            <div class="pill-tabs" id="contract-pills"></div>
+          </div>
+
+          <div class="wing-title-row">
+            <div class="wing-title" id="wing-title">--</div>
+            <span class="update-stamp" id="wing-asof">--</span>
+          </div>
+
+          <div class="wing-meta-grid" id="wing-meta">
+            <span>期现价差: <strong id="m-basis">--</strong></span>
+            <span>最大痛苦价值: <strong id="m-maxpain">--</strong></span>
+            <span>空多比 (P/C): <strong id="m-pcr">--</strong></span>
+            <span>到期日 / 剩余: <strong id="m-expiry">--</strong></span>
+          </div>
+
+          <div class="walls-strip">
+            <div class="wall-box resist">
+              <div class="wall-title">上方主力阻力墙（Call OI 峰值）</div>
+              <div class="wall-val" id="wall-call-main">--</div>
+              <div class="wall-sub" id="wall-call-sub">--</div>
+            </div>
+            <div class="wall-box support">
+              <div class="wall-title">下方主力支撑墙（Put OI 峰值）</div>
+              <div class="wall-val" id="wall-put-main">--</div>
+              <div class="wall-sub" id="wall-put-sub">--</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Range & Table-Only Price Conversion Bar -->
+        <div class="wing-controls">
+          <div class="range-box">
+            <label for="strike-min">显示范围:</label>
+            <div class="dual-range" id="strike-dual-range">
+              <div class="dual-range-track"></div>
+              <div class="dual-range-fill" id="strike-range-fill"></div>
+              <input type="range" id="strike-min" min="0" max="100" step="1" value="0" aria-label="最低行权价范围" />
+              <input type="range" id="strike-max" min="0" max="100" step="1" value="100" aria-label="最高行权价范围" />
+            </div>
+            <span class="range-val" id="strike-span-label">--</span>
+            <button type="button" class="range-reset-btn" id="btn-range-reset" title="重置为当前价格上下居中范围">居中</button>
+          </div>
+          <div class="unit-switcher" id="unit-switcher" aria-label="期权分布图行权价换算"></div>
+        </div>
+
+        <!-- Parchment Dual-Wing ECharts Area -->
+        <div class="wing-canvas-wrap">
+          <div class="wing-notice" id="wing-notice"></div>
+          <div id="cme-empty-state" style="display:none;padding:44px 20px;text-align:center;color:#4a4640;">
+            <div style="font-size:15px;font-weight:700;margin-bottom:8px;">尚未加载芝商所（CME）纽约金期权数据</div>
+            <p style="font-size:12.5px;max-width:420px;margin:0 auto 14px;color:#5e5a52;">
+              将你登录 CME 官网下载的期权文件直接拖入本地解析，或上传到 GitHub 仓库的 <code>data/cme_uploads/</code> 目录，系统会自动解析并在手机和电脑同步更新。
+            </p>
+            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+              <button class="primary-btn" id="btn-empty-open-cme">立即导入 / 粘贴 CME 数据</button>
+              <a class="ghost-btn" style="text-decoration:none;display:inline-flex;align-items:center;"
+                 href="https://www.cmegroup.com/markets/metals/precious/gold/volume/options" target="_blank" rel="noopener">
+                前往芝商所 CME 官方下载页 ↗
+              </a>
+            </div>
+          </div>
+          <div class="wing-chart-box" id="chart-wing"></div>
+          <div class="wing-footer-legend">
+            <div class="legend-items">
+              <span class="legend-dot"><i class="swatch-line"></i>存量（OI，上轴）</span>
+              <span class="legend-dot"><i class="swatch-bar-pos"></i>加仓（+变动，下轴向右）</span>
+              <span class="legend-dot"><i class="swatch-bar-neg"></i>减仓（-变动，下轴向左）</span>
+            </div>
+            <span id="wing-unit-hint">可切换上方单位对期权分布行权价进行折算</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN: 4 Stacked Trend Charts -->
+      <div class="right-col">
+        <!-- Chart 1: Price Candlestick + Max Pain + Volume -->
+        <div class="trend-card">
+          <div class="trend-head">
+            <div class="trend-head-top">
+              <span class="trend-title" id="t1-title">黄金价格 K 线与最大痛苦价值（Max Pain）</span>
+              <div class="mini-tabs" id="t1-tabs">
+                <button class="mini-tab" data-series="etf518880">黄金ETF 华安</button>
+                <button class="mini-tab active" data-series="shfe">沪金 AU</button>
+                <button class="mini-tab" data-series="gc">纽约金 GC</button>
+              </div>
+            </div>
+            <div class="trend-subrow">
+              <span class="trend-stat" id="t1-stat">--</span>
+            </div>
+          </div>
+          <div class="trend-chart tall" id="chart-price-mp"></div>
+        </div>
+
+        <!-- Chart 2: IV vs HV Volatility -->
+        <div class="trend-card">
+          <div class="trend-head">
+            <div class="trend-head-top">
+              <span class="trend-title" id="t2-title">黄金波动率（IV 隐含波动率 vs HV 历史波动率）</span>
+              <div class="mini-tabs" id="t2-tabs">
+                <button class="mini-tab active" data-vol="shfe">沪金 AU</button>
+                <button class="mini-tab" data-vol="gc">纽约金 GC</button>
+              </div>
+            </div>
+            <div class="trend-subrow">
+              <span class="trend-stat" id="t2-stat">--</span>
+            </div>
+          </div>
+          <div class="trend-chart" id="chart-vol"></div>
+        </div>
+
+        <!-- Chart 3: All-Contract Total Option OI & Volume vs Price -->
+        <div class="trend-card">
+          <div class="trend-head">
+            <div class="trend-head-top">
+              <span class="trend-title" id="t3-title">全量期权持仓与交易趋势</span>
+              <div class="mini-tabs" id="t3-tabs">
+                <button class="mini-tab active" data-opt="shfe">沪金全合约</button>
+                <button class="mini-tab" data-opt="cme">芝商所 CME</button>
+              </div>
+            </div>
+            <div class="trend-subrow">
+              <span class="trend-stat" id="t3-stat">--</span>
+            </div>
+          </div>
+          <div class="trend-chart" id="chart-oi-vol"></div>
+        </div>
+
+        <!-- Chart 4: All-Contract Put/Call Ratio vs Gold Price -->
+        <div class="trend-card">
+          <div class="trend-head">
+            <div class="trend-head-top">
+              <span class="trend-title" id="t4-title">全合约持仓空多比（Put/Call Ratio）趋势</span>
+              <span class="trend-note-right" id="t4-note">空多比 = Put 总存量 / Call 总存量</span>
+            </div>
+            <div class="trend-subrow">
+              <span class="trend-stat" id="t4-stat">--</span>
+            </div>
+          </div>
+          <div class="trend-chart" id="chart-pcr"></div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer-note">
+      数据源（100% 免费公开）：上海期货交易所（SHFE）官方日度期权/期货数据 · 新浪财经 &amp; Yahoo Finance 公开行情 · 芝商所（CME）下载文件自动解析。仅供研究参考，不构成投资建议。
+    </footer>
+  </main>
+
+  <!-- Modal 1: CME Chicago Mercantile Exchange Gold Options Import -->
+  <div class="modal-backdrop" id="modal-cme">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>导入芝商所（CME）纽约金期权数据（OG / 192）</h3>
+        <button class="modal-close" data-close="modal-cme">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin-top:0;">
+          <strong>两种零 Cookie 极简导入方式：</strong>
+        </p>
+        <ul style="margin-top:4px;">
+          <li><strong>手机/电脑同步（推荐，零改名）</strong>：把从 CME 官网下载的原始 <code>VoiDetailsForProduct.xls</code> 直接上传到 GitHub 仓库的 <code>data/cme_uploads/</code> 目录，GitHub Actions 会<strong>自动为文件加上交易日日期前缀</strong>（如 <code>20261208_VoiDetailsForProduct.xls</code>）并解析更新云端网页与历史曲线。</li>
+          <li><strong>当前浏览器即刻查看</strong>：直接在下方拖入 <code>VoiDetailsForProduct.xls</code> 或粘贴网页表格（纯本地解析，无需后端）。</li>
+        </ul>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px;">
+          <a class="ghost-btn" style="text-decoration:none;display:inline-flex;align-items:center;"
+             href="https://www.cmegroup.com/markets/metals/precious/gold/volume/options" target="_blank" rel="noopener">
+            打开芝商所 CME 纽约金期权官方页 ↗
+          </a>
+          <a class="ghost-btn" style="text-decoration:none;display:inline-flex;align-items:center;"
+             href="https://www.cmegroup.com/tools-information/quikstrike.html" target="_blank" rel="noopener">
+            打开 CME QuikStrike 免费热力图 ↗
+          </a>
+        </div>
+
+        <h4>方式一：直接粘贴 CME 网页表格</h4>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
+          <input type="text" id="cme-contract-label" class="text-input" placeholder="合约名称（选填，例如 202701 / 192-F27）" style="flex:1;min-width:180px;" />
+          <button class="primary-btn" id="btn-parse-cme-paste">解析粘贴内容并绘图</button>
+        </div>
+        <textarea id="cme-paste-input" class="paste-area" rows="5" placeholder="将 CME 网页上的期权行权价、Call/Put Open Interest 与 Change 表格直接粘贴到此处..."></textarea>
+
+        <h4>方式二：上传 / 拖拽 CME 导出的 .xls / .xlsx / .csv 文件</h4>
+        <div class="drop-zone" id="cme-drop-zone">
+          <div style="font-size:13.5px;font-weight:700;color:#252320;">点击选择或拖拽 VoiDetailsForProduct.xls / .xlsx / .csv 到此处</div>
+          <div style="font-size:11.5px;color:#8a857b;margin-top:4px;">原生支持芝商所 CME 官方导出的 VoiDetailsForProduct.xls（一次解析全部月度合约 Call/Put 存量与变动）</div>
+          <input type="file" id="cme-file-input" accept=".xls,.xlsx,.csv,.tsv,.txt" style="display:none;" />
+        </div>
+        <div id="cme-parse-msg" style="margin-top:10px;font-size:12px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Reading Guide for Unleveraged Gold ETF Investors -->
+  <div class="modal-backdrop" id="modal-guide">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>无杠杆黄金ETF 华安 · 期权研判速查指南</h3>
+        <button class="modal-close" data-close="modal-guide">&times;</button>
+      </div>
+      <div class="modal-body">
+        <h4>1. 怎么看左图某价位的「存量」「加仓」「减仓」？</h4>
+        <ul>
+          <li><strong>存量（红橙折线 / OI）</strong>：截至上一交易日收盘清算，在该行权价上<strong>尚未平仓的期权合约总数</strong>，代表市场资金在此价位累计沉淀的“筹码厚度”与博弈权重。存量越高，该价位对金价的牵制或支撑意义越强。</li>
+          <li><strong>加仓（青绿柱向右 / +变动）</strong>：该行权价的未平仓合约数较上一交易日<strong>净增加</strong>，表示有<strong>新资金正在此价位开新仓布局或追加筹码</strong>。上方 Call 大幅加仓往往意味着资金建立新压力位或上移看涨目标；下方 Put 大幅加仓说明机构在该价位加码保护防线或卖出看跌兜底（急跌中骤增也反映避险升温）。</li>
+          <li><strong>减仓（青绿柱向左 / -变动）</strong>：该行权价的未平仓合约数较上一交易日<strong>净减少</strong>，表示原有持仓资金正在此价位<strong>平仓了结（止盈/止损）或向其他价位换仓</strong>。原阻力位 Call 明显减仓常意味着上方压制减弱；原支撑位 Put 明显减仓则提示原有防线筹码撤离。</li>
+          <li><strong>阻力墙（Call Wall）</strong>：当前价格上方 Call 存量最高的 1~2 个行权价。卖方/做市商在价格逼近时会形成压制，适合作为阶段性分批止盈或暂缓追高的参考区。</li>
+          <li><strong>支撑墙（Put Wall）</strong>：当前价格下方 Put 存量最高的 1~2 个行权价。往往代表机构愿意兜底或对冲的防线，适合作为中长线分批低吸参考区。</li>
+          <li><strong>真突破信号（移仓 Roll-up）</strong>：若金价逼近 Call Wall 时，<strong>原 Call Wall 青绿柱向左（减仓）</strong>且<strong>更高行权价 Call 青绿柱大幅向右（加仓）</strong>，说明多头正在上移目标位，趋势有望延续而非见顶。</li>
+        </ul>
+
+        <h4>2. 中长线投资黄金ETF 华安重点看哪些合约？</h4>
+        <ul>
+          <li>优先看 <strong>1~3 个月后的主力月/季月合约</strong>（例如沪金 <code>au2702</code>、芝商所 CME 纽约金主力月合约），忽略临近到期最后 3~5 天的末日噪音。</li>
+          <li>如需直接对照自己的持仓成本，可在左图上方切换「折算黄金ETF 华安」或「折现」查看期权分布表的换算价位。</li>
+        </ul>
+
+        <h4>3. 右侧四张趋势图怎么配合择时？</h4>
+        <ul>
+          <li><strong>价格 vs 最大痛苦价值（Max Pain）</strong>：观察金价相对期权重心是否偏离过大，以及最大痛苦价值本身是否在持续上移（上移说明多头格局稳固）。</li>
+          <li><strong>IV / HV 波动率比值</strong>：当 <code>IV/HV &gt; 1.25</code> 且 IV 处于高位尖峰时，往往对应情绪亢奋或恐慌极值；当 <code>IV/HV &lt; 0.90</code> 且价格温和走强时，中长线持有体验最佳。</li>
+          <li><strong>全量 OI 与空多比（P/C Ratio）</strong>：价格上涨伴随总持仓（OI）稳步抬升属于健康趋势；若空多比急剧冲高至阶段高位而金价跌不动，常是中长线买点信号。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <script src="./assets/app.js?v=20261207f"></script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+name: Update Gold Options & Deploy Pages
+
+on:
+  schedule:
+    # 1) 上期所沪金期权收盘清算后：周一至周五 北京时间 16:30（SHFE 15:00 收盘，15:30~16:00 出日终结算）-> UTC 08:30
+    - cron: "30 8 * * 1-5"
+    # 2) 芝商所 CME 纽约金期权收盘初版清算后：周二至周六 北京时间 11:00（美盘 05:00夏/06:00冬 收盘，兼顾冬夏令时）-> UTC 03:00
+    - cron: "0 3 * * 2-6"
+    # 3) 芝商所 CME 纽约金期权终版清算校订：周二至周六 北京时间 00:30（美中次日 10:00 CT 发布 Final，自动将初版升级为终版）-> UTC 16:30 (周一至周五)
+    - cron: "30 16 * * 1-5"
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: gold-data-and-pages
+  cancel-in-progress: false
+
+jobs:
+  fetch-and-commit:
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      (
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && (
+          contains(toJSON(github.event.commits.*.added), 'VoiDetailsForProduct') ||
+          contains(toJSON(github.event.commits.*.modified), 'VoiDetailsForProduct') ||
+          contains(toJSON(github.event.commits.*.added), 'cme_uploads/') ||
+          contains(toJSON(github.event.commits.*.modified), 'cme_uploads/')
+        ))
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run gold options data pipeline
+        run: python scripts/fetch_data.py --cme-days 4
+
+      - name: Commit updated data & auto-prefixed CME archive
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A data/cme_uploads/
+          git add -u data/
+          git add data/dashboard.json data/history_shfe.json data/history_cme.json
+          if git diff --staged --quiet; then
+            echo "No data changes to commit."
+          else
+            git commit -m "chore(data): auto-update gold options data ($(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M CST'))"
+            git push
+          fi
+
+  deploy-pages:
+    needs: [fetch-and-commit]
+    if: >-
+      always() &&
+      github.actor != 'github-actions[bot]' &&
+      (needs.fetch-and-commit.result == 'success' || needs.fetch-and-commit.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout latest main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Prepare lightweight Pages bundle
+        run: |
+          mkdir -p _site/data
+          cp index.html manifest.json _site/
+          cp -r assets _site/
+          cp data/dashboard.json data/history_shfe.json data/history_cme.json _site/data/
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

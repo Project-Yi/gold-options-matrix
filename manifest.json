@@ -1,0 +1,16 @@
+{
+  "name": "黄金期权矩阵 · Gold Options Matrix",
+  "short_name": "黄金期权",
+  "description": "面向无杠杆黄金ETF 华安中长线研究的免费期权存量、加减仓与趋势看板",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f5f4ef",
+  "theme_color": "#d49b27",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
