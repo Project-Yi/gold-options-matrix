@@ -1397,6 +1397,7 @@ def fetch_cme_trade_dates() -> List[Tuple[str, str]]:
         try:
             r = requests.get(url, headers=headers, timeout=20)
             if r.status_code != 200:
+                print(f"[WARN] CME TradeDates HTTP {r.status_code}")
                 return []
             out: List[Tuple[str, str]] = []
             for item in r.json():
@@ -1406,7 +1407,8 @@ def fetch_cme_trade_dates() -> List[Tuple[str, str]]:
                     flag = "P" if str(item.get("reportType", "")).upper().startswith("PRELIM") else "F"
                     out.append((iso, flag))
             return out
-        except Exception:
+        except Exception as exc:
+            print(f"[WARN] CME TradeDates error (attempt {attempt + 1}): {exc}")
             if attempt == 0:
                 time.sleep(1.5)
     return []
@@ -1499,61 +1501,71 @@ def update_cme_data(
         td_list = fetch_cme_trade_dates()
         td_flags = dict(td_list)
         if not td_flags:
-            print("[WARN] CME TradeDates unavailable (possible temporary IP cooldown); using local files/cache.")
-        else:
-            # Strict post-close guard: CME TradeDates only publishes closed/settled sessions (never intraday).
-            # Exclude any intraday date newer than CME's latest official closed TradeDate.
-            max_cme_closed = max(td_flags.keys())
-            gc_recent_dates = [b["date"] for b in gc_bars[-35:] if b["date"] <= max_cme_closed] if gc_bars else []
-            all_recent = sorted(set(gc_recent_dates) | set(td_flags.keys()))
-            latest_two = set(all_recent[-2:]) if all_recent else set()
-            forced = set(force_refetch_dates or [])
-            # Refresh missing dates, forced dates, newest closed date, or any Preliminary ('P') upgraded to Final ('F')
-            missing_newest_first = [
-                d
-                for d in reversed(all_recent)
-                if (
-                    d in forced
-                    or d not in hist_map
-                    or d == max_cme_closed
-                    or (d in latest_two and hist_map.get(d, {}).get("report_type") != td_flags.get(d))
-                )
-            ]
-            to_fetch = missing_newest_first[:max_api_days]
+            # Fallback if TradeDates endpoint fails: compute the latest 2 strictly closed US weekdays
+            # (US Eastern UTC-5 conservative: anything >= 17:00 ET is closed; before 17:00 ET cut off at yesterday)
+            now_us = dt.datetime.now(dt.timezone(dt.timedelta(hours=-5)))
+            cutoff_us = now_us.date() if now_us.hour >= 18 else (now_us.date() - dt.timedelta(days=1))
+            probe_dates: List[str] = []
+            cur_d = cutoff_us
+            while len(probe_dates) < 2:
+                if cur_d.weekday() < 5:
+                    probe_dates.append(cur_d.strftime("%Y-%m-%d"))
+                cur_d -= dt.timedelta(days=1)
+            td_flags = {d: ("P" if idx == 0 else "F") for idx, d in enumerate(probe_dates)}
+            print(f"[INFO] CME TradeDates unavailable; directly trying official XLS export for closed US dates {probe_dates}...")
 
-            print(
-                f"[INFO] CME Auto-Download: post-close cutoff <= {max_cme_closed} ({td_flags.get(max_cme_closed, '?')}); "
-                f"fetching up to {len(to_fetch)} dates politely (cached={len(hist_map)})..."
+        # Strict post-close guard: exclude any intraday date newer than latest closed trade date.
+        max_cme_closed = max(td_flags.keys())
+        gc_recent_dates = [b["date"] for b in gc_bars[-35:] if b["date"] <= max_cme_closed] if gc_bars else []
+        all_recent = sorted(set(gc_recent_dates) | set(td_flags.keys()))
+        latest_two = set(all_recent[-2:]) if all_recent else set()
+        forced = set(force_refetch_dates or [])
+        # Refresh missing dates, forced dates, newest closed date, or any Preliminary ('P') upgraded to Final ('F')
+        missing_newest_first = [
+            d
+            for d in reversed(all_recent)
+            if (
+                d in forced
+                or d not in hist_map
+                or d == max_cme_closed
+                or (d in latest_two and hist_map.get(d, {}).get("report_type") != td_flags.get(d))
             )
-            consec_empty = 0
-            for idx, ds in enumerate(to_fetch):
-                if idx > 0:
-                    time.sleep(1.5)
-                flag = td_flags.get(ds, "F")
-                # Primary: Official CME XLS Export URL (productId=437 -> saves YYYYMMDD_VoiDetailsForProduct.xls)
-                # Keep raw .xls saved on disk for the latest 2 dates; older backfill dates use temp parse to avoid repo bloat
-                parsed, status = download_cme_voi_xls(
-                    ds, gc_price, preferred_flag=flag, save_to_uploads=(ds in latest_two)
-                )
-                # Layer 2 Fallback: Official CME JSON Volume/Details API
-                if status not in ("ok", "blocked"):
-                    parsed, status = fetch_cme_day_api(ds, gc_price, preferred_flag=flag)
+        ]
+        to_fetch = missing_newest_first[:max_api_days]
 
-                if status == "ok" and parsed:
-                    fetched_full[ds] = parsed
-                    consec_empty = 0
-                elif status == "empty":
-                    consec_empty += 1
-                    if consec_empty >= 4:
-                        print(f"[INFO] Reached start of CME public archive window near {ds}.")
-                        break
-                elif status == "blocked":
-                    print("[WARN] Stopping CME batch early to respect server rate limits.")
+        print(
+            f"[INFO] CME Auto-Download: post-close cutoff <= {max_cme_closed} ({td_flags.get(max_cme_closed, '?')}); "
+            f"fetching up to {len(to_fetch)} dates politely (cached={len(hist_map)})..."
+        )
+        consec_empty = 0
+        for idx, ds in enumerate(to_fetch):
+            if idx > 0:
+                time.sleep(1.5)
+            flag = td_flags.get(ds, "F")
+            # Primary: Official CME XLS Export URL (productId=437 -> saves YYYYMMDD_VoiDetailsForProduct.xls)
+            # Keep raw .xls saved on disk for the latest 2 dates; older backfill dates use temp parse to avoid repo bloat
+            parsed, status = download_cme_voi_xls(
+                ds, gc_price, preferred_flag=flag, save_to_uploads=(ds in latest_two)
+            )
+            # Layer 2 Fallback: Official CME JSON Volume/Details API
+            if status not in ("ok", "blocked"):
+                parsed, status = fetch_cme_day_api(ds, gc_price, preferred_flag=flag)
+
+            if status == "ok" and parsed:
+                fetched_full[ds] = parsed
+                consec_empty = 0
+            elif status == "empty":
+                consec_empty += 1
+                if consec_empty >= 4:
+                    print(f"[INFO] Reached start of CME public archive window near {ds}.")
                     break
-                else:
-                    consec_empty += 1
-                    if consec_empty >= 3:
-                        break
+            elif status == "blocked":
+                print("[WARN] Stopping CME batch early to respect server rate limits.")
+                break
+            else:
+                consec_empty += 1
+                if consec_empty >= 3:
+                    break
 
     # 2) Auto-prefix & scan local uploaded .xls/.xlsx/.csv files as supplement/fallback
     local_files = archive_cme_uploads(fallback_date, keep_latest_archives=10)

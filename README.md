@@ -1,6 +1,8 @@
 # 黄金期权矩阵 · Gold Options Matrix（黄金ETF 华安 / 沪金 / 伦敦金 / 纽约金）
 
-面向**无杠杆黄金ETF 华安**中长线研究的纯免费、零安装网页看板。聚焦 **黄金ETF 华安、沪金（期货/现货/期权）、伦敦金现货、纽约金（COMEX 期货 + 芝商所 CME 期权）**，部署到 GitHub Pages 或 Cloudflare Pages 后，手机和电脑浏览器打开网址即可查看。
+- **在线看板（手机 / 电脑直接打开）**：https://project-yi.github.io/gold-options-matrix/
+
+面向**无杠杆黄金ETF 华安**中长线研究的纯免费、零安装网页看板。聚焦 **黄金ETF 华安、沪金（期货/现货/期权）、伦敦金现货、纽约金（COMEX 期货 + 芝商所 CME 期权）**，部署到 GitHub Pages 后，手机和电脑浏览器打开网址即可查看。
 
 ---
 
