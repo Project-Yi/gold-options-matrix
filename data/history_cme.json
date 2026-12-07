@@ -727,11 +727,12 @@
   },
   {
     "date": "2026-12-01",
+    "report_type": "F",
     "main_contract": "2702",
     "max_pain": 3885.0,
-    "total_call_oi": 390207,
-    "total_put_oi": 208746,
-    "total_oi": 598953,
+    "total_call_oi": 390273,
+    "total_put_oi": 208785,
+    "total_oi": 599058,
     "total_vol": 36773,
     "pcr": 0.535,
     "contract_max_pains": {
@@ -752,12 +753,13 @@
   },
   {
     "date": "2026-12-02",
+    "report_type": "F",
     "main_contract": "2702",
     "max_pain": 3885.0,
-    "total_call_oi": 394029,
-    "total_put_oi": 211435,
-    "total_oi": 605464,
-    "total_vol": 24236,
+    "total_call_oi": 394096,
+    "total_put_oi": 211474,
+    "total_oi": 605570,
+    "total_vol": 24237,
     "pcr": 0.5366,
     "contract_max_pains": {
       "2701": 3850.0,
