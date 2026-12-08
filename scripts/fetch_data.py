@@ -1708,6 +1708,42 @@ def update_cme_data(
 # 4. Assemble Unified Compact Dashboard JSON
 # ---------------------------------------------------------------------------
 
+def option_data_fingerprint(opt: Optional[Dict[str, Any]]) -> Tuple[Any, ...]:
+    if not opt:
+        return ()
+    return (
+        str(opt.get("as_of") or ""),
+        int(opt.get("total_oi") or 0),
+        int(opt.get("total_vol") or 0),
+        int(opt.get("total_call_oi") or 0),
+        int(opt.get("total_put_oi") or 0),
+        int(opt.get("total_call_chg") or 0),
+        int(opt.get("total_put_chg") or 0),
+        len(opt.get("contracts") or {}),
+    )
+
+
+def resolve_option_updated_date(
+    curr_opt: Optional[Dict[str, Any]],
+    prev_opt: Optional[Dict[str, Any]],
+    today_cn_str: str,
+    prev_dash_date: str = "",
+) -> str:
+    """
+    Only stamp today's Beijing date when this option dataset actually changed
+    (new settlement date or changed OI/Vol/Chg totals). Otherwise preserve the
+    previous `updated_date` so unchanged option charts never show a newer date.
+    """
+    if not curr_opt:
+        return ""
+    if prev_opt and option_data_fingerprint(curr_opt) == option_data_fingerprint(prev_opt):
+        prev_upd = str(prev_opt.get("updated_date") or "").strip()
+        if prev_upd:
+            return prev_upd
+        return (prev_dash_date or str(curr_opt.get("as_of") or "") or today_cn_str)[:10]
+    return today_cn_str
+
+
 def build_dashboard(
     cme_max_days: int = 4,
     skip_cme_api: bool = False,
@@ -1833,6 +1869,32 @@ def build_dashboard(
             }
         )
 
+    today_cn_str = now_cn.strftime("%Y-%m-%d")
+    prev_dash_date = str(prev_dash.get("updated_at") or "")[:10]
+
+    shfe_options_obj: Dict[str, Any] = {
+        "as_of": shfe_latest["date"] if shfe_latest else "",
+        "has_oi_change": True,
+        "underlying_price": au0_price,
+        "spot_price": autd_price,
+        "default_contract": shfe_latest["main_contract"] if shfe_latest else "",
+        "atm_iv": shfe_latest["main_atm_iv"] if shfe_latest else None,
+        "hv_20d": shfe_history[-1].get("hv") if shfe_history else None,
+        "total_call_oi": shfe_latest["total_call_oi"] if shfe_latest else 0,
+        "total_put_oi": shfe_latest["total_put_oi"] if shfe_latest else 0,
+        "total_oi": shfe_latest["total_oi"] if shfe_latest else 0,
+        "total_vol": shfe_latest["total_vol"] if shfe_latest else 0,
+        "pcr": shfe_latest["pcr"] if shfe_latest else 0.0,
+        "contracts": shfe_latest["contracts"] if shfe_latest else {},
+    }
+    shfe_options_obj["updated_date"] = resolve_option_updated_date(
+        shfe_options_obj, prev_dash.get("shfe_options"), today_cn_str, prev_dash_date
+    )
+    if cme_data is not None:
+        cme_data["updated_date"] = resolve_option_updated_date(
+            cme_data, prev_dash.get("cme_options"), today_cn_str, prev_dash_date
+        )
+
     dashboard = {
         "updated_at": now_cn.strftime("%Y-%m-%d %H:%M"),
         "updated_at_iso": now_cn.isoformat(),
@@ -1862,21 +1924,7 @@ def build_dashboard(
             "troy_oz_to_gram": TROY_OZ_TO_GRAM,
             "shfe_to_518880": ratio_shfe_to_518880,
         },
-        "shfe_options": {
-            "as_of": shfe_latest["date"] if shfe_latest else "",
-            "has_oi_change": True,
-            "underlying_price": au0_price,
-            "spot_price": autd_price,
-            "default_contract": shfe_latest["main_contract"] if shfe_latest else "",
-            "atm_iv": shfe_latest["main_atm_iv"] if shfe_latest else None,
-            "hv_20d": shfe_history[-1].get("hv") if shfe_history else None,
-            "total_call_oi": shfe_latest["total_call_oi"] if shfe_latest else 0,
-            "total_put_oi": shfe_latest["total_put_oi"] if shfe_latest else 0,
-            "total_oi": shfe_latest["total_oi"] if shfe_latest else 0,
-            "total_vol": shfe_latest["total_vol"] if shfe_latest else 0,
-            "pcr": shfe_latest["pcr"] if shfe_latest else 0.0,
-            "contracts": shfe_latest["contracts"] if shfe_latest else {},
-        },
+        "shfe_options": shfe_options_obj,
         "cme_options": cme_data,
         "trends": {
             "shfe": shfe_trend,

@@ -645,7 +645,7 @@
     const markLines = buildMarkLines();
     const isNarrow = window.innerWidth < 680;
     const leftPad = isNarrow ? 44 : 54;
-    const updateDateYmd = (state.data.updated_at || ds.as_of || "").slice(0, 10);
+    const updateDateYmd = (ds.updated_date || ds.as_of || "").slice(0, 10);
 
     const option = {
       animation: !silent,
@@ -1747,8 +1747,12 @@
     const hasChg = strikes.some((s) => s.call_chg !== 0 || s.put_chg !== 0);
     const label = (customLabel || "192-OG").trim().slice(0, 24);
 
+    const nowLocal = new Date();
+    const todayLocalYmd = `${nowLocal.getFullYear()}-${pad2(nowLocal.getMonth() + 1)}-${pad2(nowLocal.getDate())}`;
+
     return {
-      as_of: new Date().toISOString().slice(0, 10),
+      as_of: todayLocalYmd,
+      updated_date: todayLocalYmd,
       has_oi_change: hasChg,
       default_contract: "cme_local",
       contracts: {
@@ -1917,8 +1921,12 @@
     const cleanBase = rawName.replace(/\s*\(\d+\)(?=\.[^.]+$)/, "").replace(/^20\d{6}_/, "");
     const prefixedFilename = `${prefixCompact}_${cleanBase}`;
 
+    const nowLocal = new Date();
+    const todayLocalYmd = `${nowLocal.getFullYear()}-${pad2(nowLocal.getMonth() + 1)}-${pad2(nowLocal.getDate())}`;
+
     return {
       as_of: asOf,
+      updated_date: todayLocalYmd,
       prefixed_filename: prefixedFilename,
       has_oi_change: true,
       default_contract: defaultCode,
