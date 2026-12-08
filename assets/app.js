@@ -1103,6 +1103,7 @@
     const metaMap = {
       shfe: { title: "上期所沪金主连（AU）价格与最大痛苦价值（Max Pain）", unit: "元/克", dec: 2, showMp: true },
       etf518880: { title: "黄金ETF 华安 价格 K 线与成交量", unit: "元", dec: 3, showMp: false },
+      xau: { title: "国际伦敦金现货（XAU/USD）价格 K 线", unit: "$/oz", dec: 2, showMp: false },
       gc: { title: "COMEX 纽约金期货（GC）价格与最大痛苦价值（Max Pain）", unit: "$/oz", dec: 1, showMp: true },
     };
     const meta = metaMap[key] || metaMap.shfe;
@@ -2256,9 +2257,18 @@
           q.xau.price = price;
           q.xau.change = chg;
           q.xau.change_pct = chgPct;
+          q.xau.open = open;
           q.xau.high = high;
           q.xau.low = low;
           q.xau.prev_close = prev;
+          liveCandles.xau = {
+            date: getLiveTradeDate("gc", tsSec),
+            open,
+            high,
+            low,
+            price,
+            volume: 0,
+          };
           updated = true;
         } else if (code === "GC00Y") {
           q.gc.price = price;
@@ -2326,9 +2336,10 @@
         });
       }
 
-      // Sync real-time K-line candles + live 20D HV for ETF 518880, SHFE AU, and COMEX GC
+      // Sync real-time K-line candles + live 20D HV for ETF 518880, XAU, SHFE AU, and COMEX GC
       let trendChanged = false;
       if (liveCandles.etf518880 && upsertLiveTrendBar("etf518880", liveCandles.etf518880)) trendChanged = true;
+      if (liveCandles.xau && upsertLiveTrendBar("xau", liveCandles.xau)) trendChanged = true;
       if (liveCandles.shfe && upsertLiveTrendBar("shfe", liveCandles.shfe)) trendChanged = true;
       if (liveCandles.gc && upsertLiveTrendBar("gc", liveCandles.gc)) trendChanged = true;
 

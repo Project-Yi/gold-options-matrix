@@ -785,6 +785,8 @@ html, body {
   gap: 2px;
   flex-shrink: 0;
   margin-left: auto;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .mini-tab {
@@ -793,9 +795,10 @@ html, body {
   color: var(--text-secondary);
   font-size: 11px;
   font-weight: 600;
-  padding: 3px 8px;
+  padding: 3px 7px;
   border-radius: 4px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .mini-tab.active {
@@ -1009,6 +1012,10 @@ html, body {
   }
   .wing-chart-box {
     height: 580px;
+  }
+  .trend-head-top {
+    flex-wrap: wrap;
+    row-gap: 6px;
   }
   .trend-chart {
     height: 205px;

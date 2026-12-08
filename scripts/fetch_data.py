@@ -364,6 +364,37 @@ def fetch_sina_global_futures_kline(symbol: str = "GC", limit: int = 200) -> Lis
         return []
 
 
+def fetch_eastmoney_kline(secid: str = "122.XAU", limit: int = 200) -> List[Dict[str, Any]]:
+    url = (
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+        f"?secid={secid}&klt=101&fqt=0&lmt={limit}&end=20500101"
+        "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56"
+    )
+    try:
+        r = requests.get(url, headers=DEFAULT_HEADERS, timeout=15)
+        r.raise_for_status()
+        klines = (r.json().get("data") or {}).get("klines") or []
+        out = []
+        for line in klines[-limit:]:
+            parts = str(line).split(",")
+            if len(parts) < 6:
+                continue
+            d = parts[0][:10]
+            o = round(parse_float(parts[1]), 2)
+            c = round(parse_float(parts[2]), 2)
+            h = round(parse_float(parts[3]), 2)
+            l = round(parse_float(parts[4]), 2)
+            if c <= 0 or o <= 0:
+                continue
+            h = max(h, o, c)
+            l = min(l, o, c) if l > 0 else min(o, c)
+            out.append({"date": d, "open": o, "high": h, "low": l, "close": c, "volume": parse_int(parts[5])})
+        return out
+    except Exception as exc:
+        print(f"[WARN] Eastmoney K-line failed for {secid}: {exc}")
+        return []
+
+
 def fetch_yahoo_ohlcv(symbol: str, range_str: str = "1y") -> List[Dict[str, Any]]:
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
         url = f"https://{host}/v8/finance/chart/{symbol}?range={range_str}&interval=1d"
@@ -1697,6 +1728,7 @@ def build_dashboard(
     sina = fetch_sina_quotes()
     etf518880_bars = fetch_sina_etf_kline("sh518880", 200) or fetch_yahoo_ohlcv("518880.SS", "1y") or (prev_dash.get("trends", {}).get("etf518880") or [])
     gc_bars = fetch_sina_global_futures_kline("GC", 200) or fetch_yahoo_ohlcv("GC=F", "1y") or (prev_dash.get("trends", {}).get("gc") or [])
+    xau_bars = fetch_sina_global_futures_kline("XAU", 200) or fetch_eastmoney_kline("122.XAU", 200) or (prev_dash.get("trends", {}).get("xau") or [])
     usdcny = (sina.get("usdcny") or {}).get("rate") or (prev_dash.get("quotes", {}).get("usdcny")) or 7.0
 
     xau_price = (sina.get("xau") or {}).get("price") or fetch_gold_api_xau() or (gc_bars[-1]["close"] if gc_bars else 0.0)
@@ -1733,6 +1765,7 @@ def build_dashboard(
 
     gc_hv_map = compute_hv_series(gc_bars, 20)
     etf518880_hv_map = compute_hv_series(etf518880_bars, 20)
+    xau_hv_map = compute_hv_series(xau_bars, 20)
     cme_by_date = {r["date"]: r for r in cme_history}
 
     shfe_trend = [
@@ -1765,6 +1798,19 @@ def build_dashboard(
             "hv": etf518880_hv_map.get(b["date"]),
         }
         for b in etf518880_bars[-150:]
+    ]
+
+    xau_trend = [
+        {
+            "date": b["date"],
+            "open": b["open"],
+            "high": b["high"],
+            "low": b["low"],
+            "close": b["close"],
+            "volume": 0,
+            "hv": xau_hv_map.get(b["date"]),
+        }
+        for b in xau_bars[-150:]
     ]
 
     gc_trend = []
@@ -1835,6 +1881,7 @@ def build_dashboard(
         "trends": {
             "shfe": shfe_trend,
             "etf518880": etf518880_trend,
+            "xau": xau_trend,
             "gc": gc_trend,
         },
     }
