@@ -182,7 +182,7 @@ html, body {
 /* Price Ticker Strip */
 .price-strip {
   display: grid;
-  grid-template-columns: 1.35fr repeat(4, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 12px;
 }
@@ -281,12 +281,24 @@ html, body {
 .down { color: var(--down-green); }
 .neutral { color: var(--text-secondary); }
 
-/* Main 2-Column Analytical Grid (mirrors design/Image_1796552284534.jpg) */
+/* Main 2-Column Analytical Grid: shares exact 5-column track with .price-strip
+ * so left panel right-edge aligns 0px with Card 2 (沪金主连) and right column
+ * left-edge aligns 0px with Card 3 (Au(T+D)) across all desktop widths. */
 .main-grid {
   display: grid;
-  grid-template-columns: minmax(490px, 43%) minmax(520px, 57%);
-  gap: 12px;
+  grid-template-columns: minmax(0, 1.35fr) repeat(4, minmax(0, 1fr));
+  gap: 10px;
   align-items: start;
+}
+
+.main-grid > .panel-card {
+  grid-column: 1 / 3;
+  min-width: 0;
+}
+
+.main-grid > .right-col {
+  grid-column: 3 / 6;
+  min-width: 0;
 }
 
 /* Left Panel: Options Dual-Wing Card */
@@ -958,6 +970,10 @@ html, body {
   }
   .main-grid {
     grid-template-columns: 1fr;
+  }
+  .main-grid > .panel-card,
+  .main-grid > .right-col {
+    grid-column: auto;
   }
   .wing-chart-box {
     height: 680px;
