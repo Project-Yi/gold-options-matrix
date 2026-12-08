@@ -1751,7 +1751,7 @@ def build_dashboard(
             "opt_vol": r.get("total_vol"),
             "pcr": r.get("pcr"),
         }
-        for r in shfe_history
+        for r in shfe_history[-150:]
     ]
 
     etf518880_trend = [

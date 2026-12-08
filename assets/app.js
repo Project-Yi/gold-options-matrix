@@ -7,6 +7,12 @@
   const CME_STORAGE_KEY = "gold_options_cme_imported_v1";
   const DEFAULT_STRIKE_SPAN = 28;
   const MIN_STRIKE_GAP = 4;
+  // Fixed rolling display windows (in trading days) for right-column trend charts
+  const TREND_WINDOW = {
+    priceMp: 60, // 图 1：价格 K 线 + Max Pain + 成交量（近 60 交易日）
+    vol: 90,     // 图 2：波动率 IV vs HV / 20日 HV（近 90 交易日）
+    opt: 60,     // 图 3 & 4：全量期权持仓与交易趋势 + 空多比 PCR（近 60 交易日）
+  };
 
   const state = {
     data: null,
@@ -1088,7 +1094,8 @@
 
   function renderTrendChart1(silent = false) {
     const key = state.t1Series;
-    const rows = (state.data.trends && state.data.trends[key]) || [];
+    const allRows = (state.data.trends && state.data.trends[key]) || [];
+    const rows = allRows.slice(-TREND_WINDOW.priceMp);
     if (!charts.priceMp) {
       charts.priceMp = echarts.init(document.getElementById("chart-price-mp"));
     }
@@ -1108,7 +1115,8 @@
 
     document.getElementById("t1-stat").innerHTML =
       `最新: <strong>${fmtNum(last.close, meta.dec)} ${meta.unit}</strong>` +
-      (lastMp != null ? ` &nbsp;|&nbsp; 最大痛苦价值 (Max Pain): <strong>${fmtNum(lastMp, meta.dec)}</strong>` : "");
+      (lastMp != null ? ` &nbsp;|&nbsp; 最大痛苦价值 (Max Pain): <strong>${fmtNum(lastMp, meta.dec)}</strong>` : "") +
+      ` &nbsp;|&nbsp; 近 <strong>${rows.length}</strong> 交易日`;
 
     const dates = rows.map((r) => r.date);
     const vols = rows.map((r) => ({
@@ -1217,7 +1225,8 @@
 
   function renderTrendChart2(silent = false) {
     const src = state.t2Source;
-    const rows = state.data.trends[src === "gc" ? "gc" : "shfe"] || [];
+    const allRows = state.data.trends[src === "gc" ? "gc" : "shfe"] || [];
+    const rows = allRows.slice(-TREND_WINDOW.vol);
     if (!charts.vol) charts.vol = echarts.init(document.getElementById("chart-vol"));
 
     const dec = src === "gc" ? 1 : 2;
@@ -1240,10 +1249,11 @@
     document.getElementById("t2-title").textContent =
       src === "gc" ? "COMEX 纽约金（GC）20日历史波动率 HV" : "上期所沪金波动率 IV vs HV";
     document.getElementById("t2-stat").innerHTML =
-      src === "gc"
+      (src === "gc"
         ? `20日历史波动率 HV: <strong>${hvVal != null ? hvVal + "%" : "--"}</strong>`
         : `IV/HV 比值: <strong>${ratio != null ? fmtNum(ratio, 2) : "--"}</strong> ${regime}` +
-          ` &nbsp;|&nbsp; IV <strong>${ivVal != null ? ivVal + "%" : "--"}</strong> · HV <strong>${hvVal != null ? hvVal + "%" : "--"}</strong>`;
+          ` &nbsp;|&nbsp; IV <strong>${ivVal != null ? ivVal + "%" : "--"}</strong> · HV <strong>${hvVal != null ? hvVal + "%" : "--"}</strong>`) +
+      ` &nbsp;|&nbsp; 近 <strong>${rows.length}</strong> 交易日`;
 
     const dates = rows.map((r) => r.date);
     const ivs = rows.map((r) => (r.iv != null ? r.iv : null));
@@ -1354,15 +1364,19 @@
     if (!charts.pcr) charts.pcr = echarts.init(document.getElementById("chart-pcr"));
 
     const rawRows = state.data.trends[src === "cme" ? "gc" : "shfe"] || [];
-    const optRows = rawRows.filter((r) => r.opt_oi != null);
+    const optRowsAll = rawRows.filter((r) => r.opt_oi != null);
+    const optRows = optRowsAll.slice(-TREND_WINDOW.opt);
     const rows = optRows.length >= 2 ? optRows : optRows.length === 1 ? rawRows.slice(-10) : rawRows.slice(-30);
 
     const latestOpt = optRows[optRows.length - 1] || {};
     const titlePrefix = src === "cme" ? "芝商所 CME 纽约金" : "上期所沪金";
+    const optWindowNote =
+      optRowsAll.length < TREND_WINDOW.opt
+        ? `近 <strong>${optRows.length}</strong> 交易日（满 ${TREND_WINDOW.opt} 日自动滚动）`
+        : `近 <strong>${optRows.length}</strong> 交易日`;
     document.getElementById("t3-title").textContent = `${titlePrefix} 全量期权持仓与交易趋势`;
     document.getElementById("t3-stat").innerHTML = optRows.length
-      ? `最新总存量 (OI): <strong>${fmtInt(latestOpt.opt_oi)}</strong> &nbsp;|&nbsp; 日成交量: <strong>${fmtInt(latestOpt.opt_vol)}</strong>` +
-        (src === "cme" ? ` &nbsp;|&nbsp; 已累积 <strong>${optRows.length}</strong> 个交易日` : "")
+      ? `最新总存量 (OI): <strong>${fmtInt(latestOpt.opt_oi)}</strong> &nbsp;|&nbsp; 日成交量: <strong>${fmtInt(latestOpt.opt_vol)}</strong> &nbsp;|&nbsp; ${optWindowNote}`
       : '<span style="color:#b07c15;">暂无期权日度历史数据，运行数据脚本后自动填充</span>';
 
     document.getElementById("t4-title").textContent = `${titlePrefix} 全合约持仓空多比（Put/Call）趋势`;
