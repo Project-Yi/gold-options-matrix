@@ -1013,6 +1013,79 @@
     return `<div style="line-height:1.6;min-width:190px;">${lines.join("")}</div>`;
   }
 
+  /**
+   * Pixel-exact custom candlestick series renderer.
+   * Built-in ECharts candlesticks snap wick and body independently, causing 1px off-center wicks
+   * on even bar widths or dense series. Here body width is strictly odd (2*halfW + 1) symmetrically
+   * centered on cx = Math.round(x) + 0.5, with separate upper/lower wicks so translucent bodies stay crisp.
+   */
+  function makeCandlestickSeries(name, rows, opts = {}) {
+    const upColor = opts.upColor || "#d9483b";
+    const downColor = opts.downColor || "#1b9a6f";
+    const upWick = opts.upWick || upColor;
+    const downWick = opts.downWick || downColor;
+    return {
+      name,
+      type: "custom",
+      yAxisIndex: 0,
+      animation: false,
+      clip: true,
+      z: 2,
+      itemStyle: { color: upColor },
+      encode: { x: 0, y: [1, 2, 3, 4] },
+      data: rows.map((r, i) => [i, r.open, r.close, r.low, r.high]),
+      renderItem: (_params, api) => {
+        const idx = api.value(0);
+        const openVal = api.value(1);
+        const closeVal = api.value(2);
+        const lowVal = api.value(3);
+        const highVal = api.value(4);
+        if (!Number.isFinite(openVal) || !Number.isFinite(closeVal)) return null;
+
+        const pOpen = api.coord([idx, openVal]);
+        const pClose = api.coord([idx, closeVal]);
+        const pLow = api.coord([idx, lowVal]);
+        const pHigh = api.coord([idx, highVal]);
+        const catW = api.size([1, 0])[0];
+
+        // Strictly odd body width (2 * halfW + 1) centered exactly on cx = Math.round(x) + 0.5
+        const targetW = Math.min(11, Math.max(3, Math.floor(catW * 0.64)));
+        const halfW = Math.max(1, Math.floor((targetW - 1) / 2));
+        const cx = Math.round(pOpen[0]) + 0.5;
+        const yHigh = Math.round(pHigh[1]) + 0.5;
+        const yLow = Math.round(pLow[1]) + 0.5;
+        const yTop = Math.round(Math.min(pOpen[1], pClose[1]));
+        const yBot = Math.round(Math.max(pOpen[1], pClose[1]));
+        const bodyH = Math.max(1, yBot - yTop);
+        const isUp = closeVal >= openVal;
+        const fill = isUp ? upColor : downColor;
+        const wickColor = isUp ? upWick : downWick;
+
+        const children = [];
+        if (yHigh < yTop) {
+          children.push({
+            type: "line",
+            shape: { x1: cx, y1: yHigh, x2: cx, y2: yTop },
+            style: { stroke: wickColor, lineWidth: 1 },
+          });
+        }
+        if (yLow > yBot) {
+          children.push({
+            type: "line",
+            shape: { x1: cx, y1: yBot, x2: cx, y2: yLow },
+            style: { stroke: wickColor, lineWidth: 1 },
+          });
+        }
+        children.push({
+          type: "rect",
+          shape: { x: cx - halfW - 0.5, y: yTop, width: halfW * 2 + 1, height: bodyH },
+          style: { fill, stroke: "none" },
+        });
+        return { type: "group", children };
+      },
+    };
+  }
+
   function renderTrendChart1(silent = false) {
     const key = state.t1Series;
     const rows = (state.data.trends && state.data.trends[key]) || [];
@@ -1038,7 +1111,6 @@
       (lastMp != null ? ` &nbsp;|&nbsp; 最大痛苦价值 (Max Pain): <strong>${fmtNum(lastMp, meta.dec)}</strong>` : "");
 
     const dates = rows.map((r) => r.date);
-    const ohlc = rows.map((r) => [r.open, r.close, r.low, r.high]);
     const vols = rows.map((r) => ({
       value: r.volume || 0,
       itemStyle: { color: r.close >= r.open ? "rgba(217, 72, 59, 0.35)" : "rgba(27, 154, 111, 0.35)" },
@@ -1053,21 +1125,20 @@
     ];
     const series = [];
     if (hasVol) {
-      series.push({ name: "成交量", type: "bar", yAxisIndex: 1, barMaxWidth: 6, animation: false, data: vols });
+      series.push({ name: "成交量", type: "bar", yAxisIndex: 1, z: 1, barMaxWidth: 6, animation: false, data: vols });
     }
-    series.push({
-      name: "K线价格",
-      type: "candlestick",
-      yAxisIndex: 0,
-      animation: false,
-      itemStyle: { color: "#d9483b", color0: "#1b9a6f", borderColor: "#d9483b", borderColor0: "#1b9a6f" },
-      data: ohlc,
-    });
+    series.push(
+      makeCandlestickSeries("K线价格", rows, {
+        upColor: "#d9483b",
+        downColor: "#1b9a6f",
+      })
+    );
     if (showMpLine) {
       series.push({
         name: "最大痛苦价值(Max Pain)",
         type: "line",
         yAxisIndex: 0,
+        z: 4,
         showSymbol: mpValidCount <= 3,
         symbolSize: 7,
         connectNulls: true,
@@ -1175,29 +1246,22 @@
           ` &nbsp;|&nbsp; IV <strong>${ivVal != null ? ivVal + "%" : "--"}</strong> · HV <strong>${hvVal != null ? hvVal + "%" : "--"}</strong>`;
 
     const dates = rows.map((r) => r.date);
-    const ohlc = rows.map((r) => [r.open, r.close, r.low, r.high]);
     const ivs = rows.map((r) => (r.iv != null ? r.iv : null));
     const hvs = rows.map((r) => (r.hv != null ? r.hv : null));
     const hasIv = ivs.some((x) => x !== null);
 
     const series = [
-      {
-        name: "K线价格",
-        type: "candlestick",
-        yAxisIndex: 0,
-        animation: false,
-        itemStyle: {
-          color: "rgba(217, 72, 59, 0.55)",
-          color0: "rgba(27, 154, 111, 0.55)",
-          borderColor: "rgba(217, 72, 59, 0.7)",
-          borderColor0: "rgba(27, 154, 111, 0.7)",
-        },
-        data: ohlc,
-      },
+      makeCandlestickSeries("K线价格", rows, {
+        upColor: "rgba(217, 72, 59, 0.58)",
+        downColor: "rgba(27, 154, 111, 0.58)",
+        upWick: "rgba(217, 72, 59, 0.78)",
+        downWick: "rgba(27, 154, 111, 0.78)",
+      }),
       {
         name: "HV 20日历史波动率",
         type: "line",
         yAxisIndex: 1,
+        z: 4,
         showSymbol: false,
         connectNulls: true,
         animationDuration: 220,
@@ -1212,6 +1276,7 @@
         name: "IV 隐含波动率",
         type: "line",
         yAxisIndex: 1,
+        z: 5,
         showSymbol: false,
         connectNulls: true,
         animationDuration: 220,
@@ -2519,7 +2584,7 @@
         state.source = "cme";
         state.unitMode = "raw";
         state.t1Series = "gc";
-        state.t2Source = "shfe";
+        state.t2Source = "gc";
         state.t34Source = "cme";
       } else {
         state.source = "shfe";

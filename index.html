@@ -30,11 +30,11 @@
 
     <div class="topbar-controls">
       <div class="source-switcher" role="tablist" aria-label="期权数据源切换">
-        <button class="source-btn" id="btn-src-shfe" data-source="shfe">
-          上期所沪金期权 <span class="source-tag">AU · 自动更新</span>
-        </button>
         <button class="source-btn active" id="btn-src-cme" data-source="cme">
           芝商所 CME 纽约金期权 <span class="source-tag">OG · 自动更新</span>
+        </button>
+        <button class="source-btn" id="btn-src-shfe" data-source="shfe">
+          上期所沪金期权 <span class="source-tag">AU · 自动更新</span>
         </button>
       </div>
 
@@ -242,8 +242,8 @@
             <div class="trend-head-top">
               <span class="trend-title" id="t2-title">黄金波动率（IV 隐含波动率 vs HV 历史波动率）</span>
               <div class="mini-tabs" id="t2-tabs">
-                <button class="mini-tab active" data-vol="shfe">沪金 AU</button>
-                <button class="mini-tab" data-vol="gc">纽约金 GC</button>
+                <button class="mini-tab active" data-vol="gc">纽约金 GC</button>
+                <button class="mini-tab" data-vol="shfe">沪金 AU</button>
               </div>
             </div>
             <div class="trend-subrow">
@@ -259,8 +259,8 @@
             <div class="trend-head-top">
               <span class="trend-title" id="t3-title">全量期权持仓与交易趋势</span>
               <div class="mini-tabs" id="t3-tabs">
-                <button class="mini-tab active" data-opt="shfe">沪金全合约</button>
-                <button class="mini-tab" data-opt="cme">芝商所 CME</button>
+                <button class="mini-tab active" data-opt="cme">芝商所 CME</button>
+                <button class="mini-tab" data-opt="shfe">沪金全合约</button>
               </div>
             </div>
             <div class="trend-subrow">
@@ -389,6 +389,6 @@
     </div>
   </div>
 
-  <script src="./assets/app.js?v=20261207h"></script>
+  <script src="./assets/app.js?v=20261208a"></script>
 </body>
 </html>
