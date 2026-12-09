@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
   <link rel="apple-touch-icon" href="./assets/icon.svg" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./assets/styles.css?v=20261208e" />
+  <link rel="stylesheet" href="./assets/styles.css?v=20261209b" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"
           onerror="this.onerror=null;this.src='https://registry.npmmirror.com/echarts/5.5.1/files/dist/echarts.min.js';"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"
@@ -137,8 +137,10 @@
 
     <!-- Main 2-Column Analytical Layout -->
     <section class="main-grid">
-      <!-- LEFT PANEL: Dual-Wing Call/Put OI & Change Distribution -->
-      <div class="panel-card">
+      <!-- LEFT COLUMN: Dual-Wing Options Chart + Real-Time 3-Way Gold Converter -->
+      <div class="left-col">
+        <!-- LEFT PANEL: Dual-Wing Call/Put OI & Change Distribution -->
+        <div class="panel-card">
         <div class="wing-header">
           <div class="contract-bar">
             <span class="contract-label">期权合约:</span>
@@ -213,6 +215,73 @@
             </div>
             <span id="wing-unit-hint">点击任意行权价查看详情（再点同价位关闭） · 可切换上方单位折算</span>
           </div>
+        </div>
+      </div>
+
+        <!-- LOWER-LEFT CARD: Real-Time 3-Way Gold Price Converter -->
+        <div class="panel-card converter-card" aria-label="三金实时互算器">
+          <div class="conv-head">
+            <div class="conv-title-wrap">
+              <span class="conv-title">三金实时互算</span>
+              <span class="conv-sub">改任一项，其余两项按实时行情联动计算</span>
+            </div>
+            <div class="conv-actions">
+              <label class="conv-toggle" title="勾选后将当前内外盘实时溢价/折价纳入伦敦金与国内现货换算">
+                <input type="checkbox" id="conv-use-premium" checked />
+                <span>计入当前国内溢价</span>
+              </label>
+              <button type="button" class="range-reset-btn" id="btn-conv-sync" title="恢复填入当前实时市场价格">同步现价</button>
+            </div>
+          </div>
+
+          <div class="conv-grid">
+            <div class="conv-field" data-conv-field="etf">
+              <label for="conv-etf">
+                <span>黄金ETF 华安</span>
+                <span class="conv-unit">元/份</span>
+              </label>
+              <div class="conv-input-wrap">
+                <input type="text" id="conv-etf" inputmode="decimal" autocomplete="off" placeholder="--" />
+                <div class="conv-stepper">
+                  <button type="button" class="conv-step-btn" data-conv-step="etf" data-dir="1" aria-label="增加 0.01" title="+0.01">▲</button>
+                  <button type="button" class="conv-step-btn" data-conv-step="etf" data-dir="-1" aria-label="减少 0.01" title="-0.01">▼</button>
+                </div>
+              </div>
+              <div class="conv-delta neutral" id="conv-etf-delta">当前现价</div>
+            </div>
+
+            <div class="conv-field" data-conv-field="autd">
+              <label for="conv-autd">
+                <span>国内现货 Au(T+D)</span>
+                <span class="conv-unit">元/克</span>
+              </label>
+              <div class="conv-input-wrap">
+                <input type="text" id="conv-autd" inputmode="decimal" autocomplete="off" placeholder="--" />
+                <div class="conv-stepper">
+                  <button type="button" class="conv-step-btn" data-conv-step="autd" data-dir="1" aria-label="增加 0.1" title="+0.1">▲</button>
+                  <button type="button" class="conv-step-btn" data-conv-step="autd" data-dir="-1" aria-label="减少 0.1" title="-0.1">▼</button>
+                </div>
+              </div>
+              <div class="conv-delta neutral" id="conv-autd-delta">当前现价</div>
+            </div>
+
+            <div class="conv-field" data-conv-field="xau">
+              <label for="conv-xau">
+                <span>伦敦金 XAU</span>
+                <span class="conv-unit">美元/盎司</span>
+              </label>
+              <div class="conv-input-wrap">
+                <input type="text" id="conv-xau" inputmode="decimal" autocomplete="off" placeholder="--" />
+                <div class="conv-stepper">
+                  <button type="button" class="conv-step-btn" data-conv-step="xau" data-dir="1" aria-label="增加 1" title="+1">▲</button>
+                  <button type="button" class="conv-step-btn" data-conv-step="xau" data-dir="-1" aria-label="减少 1" title="-1">▼</button>
+                </div>
+              </div>
+              <div class="conv-delta neutral" id="conv-xau-delta">当前现价</div>
+            </div>
+          </div>
+
+          <div class="conv-meta" id="conv-meta">正在加载实时汇率与换算基准...</div>
         </div>
       </div>
 
@@ -390,6 +459,6 @@
     </div>
   </div>
 
-  <script src="./assets/app.js?v=20261208d"></script>
+  <script src="./assets/app.js?v=20261209b"></script>
 </body>
 </html>

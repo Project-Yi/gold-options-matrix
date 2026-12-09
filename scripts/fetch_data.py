@@ -1798,6 +1798,20 @@ def build_dashboard(
 
     au0_price = (sina.get("au0") or {}).get("price") or (shfe_history[-1]["close"] if shfe_history else 0.0)
     autd_price = (sina.get("autd") or {}).get("price") or au0_price
+    autd_prev_close = (sina.get("autd") or {}).get("prev_close") or 0.0
+    prev_autd_ratio = (prev_dash.get("conversions") or {}).get("autd_to_518880")
+    # Synchronized daytime 518880 / Au(T+D) ratio: compute live during daytime/after-close (09:00~19:59 CST),
+    # and preserve synchronized daytime close ratio during SGE night session (20:00~08:59 CST) so night moves aren't distorted.
+    if now_cn.weekday() < 5 and 9 <= now_cn.hour <= 19 and etf518880_price > 0 and autd_price > 0:
+        ratio_autd_to_518880 = round(etf518880_price / autd_price, 6)
+    elif prev_autd_ratio and 0.005 < float(prev_autd_ratio) < 0.02:
+        ratio_autd_to_518880 = round(float(prev_autd_ratio), 6)
+    elif etf518880_price > 0 and autd_prev_close > 0:
+        ratio_autd_to_518880 = round(etf518880_price / autd_prev_close, 6)
+    elif etf518880_price > 0 and autd_price > 0:
+        ratio_autd_to_518880 = round(etf518880_price / autd_price, 6)
+    else:
+        ratio_autd_to_518880 = ratio_shfe_to_518880
 
     gc_hv_map = compute_hv_series(gc_bars, 20)
     etf518880_hv_map = compute_hv_series(etf518880_bars, 20)
@@ -1923,6 +1937,7 @@ def build_dashboard(
             "usdcny": usdcny,
             "troy_oz_to_gram": TROY_OZ_TO_GRAM,
             "shfe_to_518880": ratio_shfe_to_518880,
+            "autd_to_518880": ratio_autd_to_518880,
         },
         "shfe_options": shfe_options_obj,
         "cme_options": cme_data,

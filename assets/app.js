@@ -29,6 +29,10 @@
     cmeLocal: null,          // optional browser-pasted/uploaded CME data
     liveStatus: null,        // live real-time quote timestamp string
     liveTimer: null,
+    liveFx: false,           // true once 133.USDCNH live FX rate synced
+    convCustom: false,       // true when user typed a custom price in the 3-way converter
+    convDriver: null,        // 'etf' | 'autd' | 'xau' | null
+    convUsePremium: true,    // include live domestic premium (default ON)
   };
 
   const charts = {
@@ -1975,6 +1979,211 @@
     }
   }
 
+  // ---------- Real-Time 3-Way Gold Converter (518880 <-> Au(T+D) <-> XAU/USD) ----------
+  const CONV_FIELD_SPEC = {
+    etf: { elId: "conv-etf", maxDec: 3, step: 0.01 },  // 小数后3位，增减按百分位 (0.01)
+    autd: { elId: "conv-autd", maxDec: 2, step: 0.1 }, // 小数后2位，增减按十分位 (0.1)
+    xau: { elId: "conv-xau", maxDec: 2, step: 1 },     // 小数后2位，增减按个位 (1)
+  };
+
+  function sanitizeDecimalStr(raw, maxDec) {
+    let s = String(raw ?? "").replace(/[^\d.]/g, "");
+    const dotIdx = s.indexOf(".");
+    if (dotIdx >= 0) {
+      const intPart = s.slice(0, dotIdx);
+      const fracPart = s.slice(dotIdx + 1).replace(/\./g, "").slice(0, maxDec);
+      s = `${intPart}.${fracPart}`;
+    }
+    return s;
+  }
+
+  function stepConverterField(driver, dir) {
+    const spec = CONV_FIELD_SPEC[driver];
+    if (!spec) return;
+    const el = document.getElementById(spec.elId);
+    if (!el) return;
+    const p = getConverterParams();
+    const fallbackLive = p ? (driver === "etf" ? p.liveEtf : driver === "autd" ? p.liveAutd : p.liveXau) : 0;
+    const cur = Number(String(el.value || "").trim());
+    const base = Number.isFinite(cur) && cur > 0 ? cur : fallbackLive;
+    if (!(base > 0)) return;
+    const next = Math.max(0, base + dir * spec.step);
+    el.value = next.toFixed(spec.maxDec);
+    state.convCustom = true;
+    state.convDriver = driver;
+    recalcConverterFrom(driver, true);
+  }
+
+  function isCnEtfTradingHours() {
+    const nowCn = new Date(Date.now() + 8 * 3600 * 1000);
+    const dow = nowCn.getUTCDay();
+    if (dow === 0 || dow === 6) return false;
+    const mins = nowCn.getUTCHours() * 60 + nowCn.getUTCMinutes();
+    return (mins >= 9 * 60 + 25 && mins <= 11 * 60 + 35) || (mins >= 13 * 60 && mins <= 15 * 60 + 5);
+  }
+
+  function getConverterParams() {
+    const q = state.data && state.data.quotes;
+    const conv = state.data && state.data.conversions;
+    if (!q || !conv) return null;
+
+    const ozToG = Number(conv.troy_oz_to_gram) || 31.1034768;
+    const fx = Number(conv.usdcny) || Number(q.usdcny) || 7.0;
+    const liveEtf = Number(q.etf518880 && q.etf518880.price) || 0;
+    const liveAutd = Number(q.autd && q.autd.price) || 0;
+    const liveXau = Number(q.xau && q.xau.price) || 0;
+    const autdPrev = Number(q.autd && q.autd.prev_close) || 0;
+
+    let etfRatio = 0;
+    let ratioMode = "收盘基准";
+    if (isCnEtfTradingHours() && liveEtf > 0 && liveAutd > 0) {
+      etfRatio = liveEtf / liveAutd;
+      conv.autd_to_518880 = Number(etfRatio.toFixed(6));
+      ratioMode = "实时盘中";
+    } else if (Number(conv.autd_to_518880) > 0.005 && Number(conv.autd_to_518880) < 0.02) {
+      etfRatio = Number(conv.autd_to_518880);
+      ratioMode = "同步收盘";
+    } else if (liveEtf > 0 && autdPrev > 0) {
+      etfRatio = liveEtf / autdPrev;
+      ratioMode = "昨收基准";
+    } else if (liveEtf > 0 && liveAutd > 0) {
+      etfRatio = liveEtf / liveAutd;
+      ratioMode = "当前比值";
+    } else {
+      etfRatio = Number(conv.shfe_to_518880) || 0.00948;
+    }
+
+    const theoAutd = liveXau > 0 ? (liveXau * fx) / ozToG : 0;
+    const premium = liveAutd > 0 && theoAutd > 0 ? liveAutd - theoAutd : 0;
+    const activePrem = state.convUsePremium ? premium : 0;
+
+    return {
+      ozToG,
+      fx,
+      liveEtf,
+      liveAutd,
+      liveXau,
+      etfRatio,
+      ratioMode,
+      theoAutd,
+      premium,
+      activePrem,
+    };
+  }
+
+  function updateConverterMetaAndHighlights(p) {
+    const metaEl = document.getElementById("conv-meta");
+    if (metaEl && p) {
+      const fxTag = state.liveFx ? "实时汇率" : "参考汇率";
+      const premCls = p.premium > 0.05 ? "up" : p.premium < -0.05 ? "down" : "neutral";
+      const premModeTxt = state.convUsePremium ? "已计入" : "未计入";
+      metaEl.innerHTML =
+        `${fxTag} (USD/CNH): <strong>${fmtNum(p.fx, 4)}</strong> &nbsp;·&nbsp; ` +
+        `国内溢价: <strong class="${premCls}">${fmtSigned(p.premium, 2)} 元/g</strong> (${premModeTxt}) &nbsp;·&nbsp; ` +
+        `1份ETF ≈ <strong>${p.etfRatio.toFixed(5)}g</strong> (${p.ratioMode})`;
+    }
+    document.querySelectorAll(".conv-field").forEach((el) => {
+      el.classList.toggle("driving", Boolean(state.convCustom && el.dataset.convField === state.convDriver));
+    });
+  }
+
+  function renderSingleDelta(elId, val, livePrice, isLiveMode) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    if (!(livePrice > 0) || !Number.isFinite(val) || val <= 0) {
+      el.className = "conv-delta neutral";
+      el.textContent = "--";
+      return;
+    }
+    if (isLiveMode) {
+      el.className = "conv-delta neutral";
+      el.textContent = "当前现价 (0.00%)";
+      return;
+    }
+    const pct = ((val - livePrice) / livePrice) * 100;
+    const cleanPct = Math.abs(pct) < 0.005 ? 0 : pct;
+    el.className = `conv-delta ${chgClass(cleanPct)}`;
+    el.textContent = `较现价 ${fmtSigned(cleanPct, 2, "%")}`;
+  }
+
+  function syncConverterToLive() {
+    const p = getConverterParams();
+    if (!p) return;
+    state.convCustom = false;
+    state.convDriver = null;
+
+    const etfEl = document.getElementById("conv-etf");
+    const autdEl = document.getElementById("conv-autd");
+    const xauEl = document.getElementById("conv-xau");
+    if (etfEl && p.liveEtf > 0) etfEl.value = p.liveEtf.toFixed(3);
+    if (autdEl && p.liveAutd > 0) autdEl.value = p.liveAutd.toFixed(2);
+    if (xauEl && p.liveXau > 0) xauEl.value = p.liveXau.toFixed(2);
+
+    renderSingleDelta("conv-etf-delta", p.liveEtf, p.liveEtf, true);
+    renderSingleDelta("conv-autd-delta", p.liveAutd, p.liveAutd, true);
+    renderSingleDelta("conv-xau-delta", p.liveXau, p.liveXau, true);
+    updateConverterMetaAndHighlights(p);
+  }
+
+  function recalcConverterFrom(driver, keepDriverText = true) {
+    const p = getConverterParams();
+    if (!p) return;
+
+    const etfEl = document.getElementById("conv-etf");
+    const autdEl = document.getElementById("conv-autd");
+    const xauEl = document.getElementById("conv-xau");
+    const inputMap = { etf: etfEl, autd: autdEl, xau: xauEl };
+    const rawStr = inputMap[driver] ? String(inputMap[driver].value).trim() : "";
+    const val = Number(rawStr);
+
+    if (!rawStr || !Number.isFinite(val) || val <= 0) {
+      if (driver !== "etf" && etfEl) etfEl.value = "";
+      if (driver !== "autd" && autdEl) autdEl.value = "";
+      if (driver !== "xau" && xauEl) xauEl.value = "";
+      renderSingleDelta("conv-etf-delta", NaN, p.liveEtf, false);
+      renderSingleDelta("conv-autd-delta", NaN, p.liveAutd, false);
+      renderSingleDelta("conv-xau-delta", NaN, p.liveXau, false);
+      updateConverterMetaAndHighlights(p);
+      return;
+    }
+
+    let etfVal = 0;
+    let autdVal = 0;
+    let xauVal = 0;
+    if (driver === "etf") {
+      etfVal = val;
+      autdVal = etfVal / p.etfRatio;
+      xauVal = ((autdVal - p.activePrem) * p.ozToG) / p.fx;
+    } else if (driver === "autd") {
+      autdVal = val;
+      etfVal = autdVal * p.etfRatio;
+      xauVal = ((autdVal - p.activePrem) * p.ozToG) / p.fx;
+    } else {
+      xauVal = val;
+      autdVal = (xauVal * p.fx) / p.ozToG + p.activePrem;
+      etfVal = autdVal * p.etfRatio;
+    }
+
+    if (etfEl && (!keepDriverText || driver !== "etf")) etfEl.value = etfVal > 0 ? etfVal.toFixed(3) : "";
+    if (autdEl && (!keepDriverText || driver !== "autd")) autdEl.value = autdVal > 0 ? autdVal.toFixed(2) : "";
+    if (xauEl && (!keepDriverText || driver !== "xau")) xauEl.value = xauVal > 0 ? xauVal.toFixed(2) : "";
+
+    renderSingleDelta("conv-etf-delta", etfVal, p.liveEtf, false);
+    renderSingleDelta("conv-autd-delta", autdVal, p.liveAutd, false);
+    renderSingleDelta("conv-xau-delta", xauVal, p.liveXau, false);
+    updateConverterMetaAndHighlights(p);
+  }
+
+  function refreshConverterOnLiveTick() {
+    if (!state.data) return;
+    if (!state.convCustom) {
+      syncConverterToLive();
+    } else if (state.convDriver) {
+      // Keep user's typed number untouched, silently update the other two & deltas with newest live FX/quotes
+      recalcConverterFrom(state.convDriver, true);
+    }
+  }
+
   // ---------- Real-Time Live Quotes Engine (Direct Browser CORS + JSONP Fallback) ----------
   function fetchJsonp(url, timeoutMs = 8000) {
     return new Promise((resolve, reject) => {
@@ -2169,6 +2378,7 @@
       "118.AUTD",
       "122.XAU",
       "101.GC00Y",
+      "133.USDCNH",
       ...shfeCodes.map((c) => `113.${c.toLowerCase()}`),
     ].join(",");
 
@@ -2295,6 +2505,13 @@
             volume: Math.round(volRaw),
           };
           updated = true;
+        } else if (code === "USDCNH") {
+          if (price > 4 && price < 12) {
+            q.usdcny = price;
+            if (state.data.conversions) state.data.conversions.usdcny = price;
+            state.liveFx = true;
+            updated = true;
+          }
         } else if (/^AU\d{4}$/.test(code)) {
           liveShfePrices[code.toLowerCase()] = price;
           updated = true;
@@ -2354,6 +2571,7 @@
       const now = new Date();
       state.liveStatus = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
       renderQuotes();
+      refreshConverterOnLiveTick();
 
       // Re-render wing panel silently on first live quote sync, or whenever price/basis moved
       if (
@@ -2575,6 +2793,58 @@
       handleFile(e.dataTransfer.files[0]);
     });
 
+    // 3-Way Gold Price Converter events (strict decimal precision + exact step buttons & arrow keys)
+    Object.entries(CONV_FIELD_SPEC).forEach(([driver, spec]) => {
+      const el = document.getElementById(spec.elId);
+      if (!el) return;
+      el.addEventListener("input", () => {
+        const cleaned = sanitizeDecimalStr(el.value, spec.maxDec);
+        if (cleaned !== el.value) el.value = cleaned;
+        state.convCustom = true;
+        state.convDriver = driver;
+        recalcConverterFrom(driver, true);
+      });
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          stepConverterField(driver, 1);
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          stepConverterField(driver, -1);
+        }
+      });
+    });
+
+    document.querySelectorAll(".conv-step-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const driver = btn.dataset.convStep;
+        const dir = Number(btn.dataset.dir) || 1;
+        stepConverterField(driver, dir);
+      });
+    });
+
+    const convPremEl = document.getElementById("conv-use-premium");
+    if (convPremEl) {
+      convPremEl.addEventListener("change", (e) => {
+        state.convUsePremium = Boolean(e.target.checked);
+        if (state.convCustom && state.convDriver) {
+          recalcConverterFrom(state.convDriver, true);
+        } else if (!state.convUsePremium) {
+          // Preview pure-FX theoretical price driven by current live XAU
+          state.convCustom = true;
+          state.convDriver = "xau";
+          recalcConverterFrom("xau", true);
+        } else {
+          syncConverterToLive();
+        }
+      });
+    }
+
+    const convSyncBtn = document.getElementById("btn-conv-sync");
+    if (convSyncBtn) {
+      convSyncBtn.addEventListener("click", () => syncConverterToLive());
+    }
+
     let resizeTimer = null;
     window.addEventListener("resize", () => {
       clearTimeout(resizeTimer);
@@ -2632,6 +2902,7 @@
       );
 
       renderQuotes();
+      syncConverterToLive();
       syncMiniTabs();
       renderContractControls();
       renderWingPanel();
