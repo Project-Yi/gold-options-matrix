@@ -48,9 +48,9 @@ jobs:
           fi
           echo "Changed files:"
           echo "$CHANGED"
-          if echo "$CHANGED" | grep -Eq '(^data/cme_uploads/|VoiDetailsForProduct)'; then
+          if echo "$CHANGED" | grep -Eq '(^data/cme_uploads/|VoiDetailsForProduct|^data/\.trigger$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Detected CME upload change -> will run data pipeline."
+            echo "Detected CME upload or SHFE trigger -> will run data pipeline."
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "Pure UI/code change -> skipping data pipeline."
