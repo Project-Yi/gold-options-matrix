@@ -1,11 +1,8 @@
 name: Update Gold Options & Deploy Pages
 
 on:
-  schedule:
-    # 1) 上期所沪金期权收盘清算后（实测 15:25 左右出结算价）：周一至周五 北京时间 15:42（避开整点/半点排队）-> UTC 07:42
-    - cron: "42 7 * * 1-5"
-    # 2) 上期所沪金兜底复检（防偶发晚结算）：周一至周五 北京时间 16:23 -> UTC 08:23
-    - cron: "23 8 * * 1-5"
+  # 注：已移除 GitHub Actions 免费版 schedule（易积压延迟十余小时）。
+  # 每日收盘定时触发现由 Linux 服务器 crontab 准点推送（CME 14:35/15:20、沪金 15:40 data/.trigger）接管。
   push:
     branches: ["main"]
   workflow_dispatch:
@@ -115,6 +112,9 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
+
+      - name: Wait for artifact indexing
+        run: sleep 8
 
       - name: Deploy to GitHub Pages
         id: deployment

@@ -29,6 +29,9 @@
     cmeLocal: null,          // optional browser-pasted/uploaded CME data
     liveStatus: null,        // live real-time quote timestamp string
     liveTimer: null,
+    liveRetryTimer: null,
+    liveRetryCount: 0,
+    liveInFlight: false,
     liveFx: false,           // true once 133.USDCNH live FX rate synced
     convCustom: false,       // true when user typed a custom price in the 3-way converter
     convDriver: null,        // 'etf' | 'autd' | 'xau' | null
@@ -2184,8 +2187,26 @@
     }
   }
 
-  // ---------- Real-Time Live Quotes Engine (Direct Browser CORS + JSONP Fallback) ----------
-  function fetchJsonp(url, timeoutMs = 8000) {
+  // ---------- Real-Time Live Quotes Engine (Multi-Source + Retry + Fallback) ----------
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function fetchWithTimeout(url, timeoutMs = 4500) {
+    const hasAbort = typeof AbortController !== "undefined";
+    const ctrl = hasAbort ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, {
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function fetchJsonp(url, timeoutMs = 4500) {
     return new Promise((resolve, reject) => {
       const cbName = `__emCb_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
       const script = document.createElement("script");
@@ -2209,6 +2230,150 @@
       script.src = `${url}&cb=${cbName}`;
       document.head.appendChild(script);
     });
+  }
+
+  /** Backup Tier 2: Eastmoney push2his daily kline (separate cluster from push2, returns live intraday bar + exact trading date) */
+  async function fetchPush2HisQuote(secid, timeoutMs = 4500) {
+    const baseUrl =
+      `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}` +
+      `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f59,f60&klt=101&fqt=0&lmt=2&end=20500101`;
+    let payload = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const url = `${baseUrl}&_=${Date.now()}_${attempt}`;
+      try {
+        const resp = await fetchWithTimeout(url, timeoutMs);
+        if (resp.ok) {
+          const j = await resp.json();
+          if (j && j.data && Array.isArray(j.data.klines) && j.data.klines.length) {
+            payload = j.data;
+            break;
+          }
+        }
+      } catch (err) {
+        if (!err || err.name !== "AbortError") {
+          try {
+            const j = await fetchJsonp(url, Math.min(timeoutMs, 3500));
+            if (j && j.data && Array.isArray(j.data.klines) && j.data.klines.length) {
+              payload = j.data;
+              break;
+            }
+          } catch (_) {}
+        }
+      }
+      if (attempt === 0) await sleepMs(250);
+    }
+    if (!payload) return null;
+    const klines = payload.klines;
+    const parts = String(klines[klines.length - 1] || "").split(",");
+    if (parts.length < 6) return null;
+    const date = parts[0];
+    const open = Number(parts[1]);
+    const price = Number(parts[2]);
+    const high = Number(parts[3]);
+    const low = Number(parts[4]);
+    const volRaw = Number(parts[5]) || 0;
+    const chgPct = parts.length >= 7 && Number.isFinite(Number(parts[6])) ? Number(parts[6]) : 0;
+    const chg = parts.length >= 8 && Number.isFinite(Number(parts[7])) ? Number(parts[7]) : 0;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !(price > 0)) return null;
+    let prev = Number.isFinite(chg) && chg !== 0 ? Number((price - chg).toFixed(4)) : 0;
+    if (!(prev > 0) && klines.length >= 2) {
+      const prevClose = Number(String(klines[klines.length - 2] || "").split(",")[2]);
+      if (prevClose > 0) prev = prevClose;
+    }
+    if (!(prev > 0)) prev = price;
+    return {
+      code: String(payload.code || "").toUpperCase(),
+      date,
+      open: open > 0 ? open : price,
+      price,
+      high: high > 0 ? high : price,
+      low: low > 0 ? low : price,
+      volRaw: volRaw > 0 ? volRaw : 0,
+      chgPct,
+      chg,
+      prev,
+    };
+  }
+
+  /** Backup Tier 3: Tencent qt.gtimg.cn (CORS: *, independent provider for 518880 / GC / XAU / USDCNY) */
+  async function fetchTencentFallbackQuotes(timeoutMs = 4500) {
+    const out = {};
+    const url = `https://qt.gtimg.cn/q=sh518880,hf_GC,hf_XAU,whUSDCNY&_=${Date.now()}`;
+    try {
+      const resp = await fetchWithTimeout(url, timeoutMs);
+      if (!resp.ok) return out;
+      const text = await resp.text();
+      const lines = text.split(/\r?\n/);
+      for (const line of lines) {
+        const m = line.match(/^\s*v_([A-Za-z0-9_]+)="([^"]*)";?/);
+        if (!m || !m[2]) continue;
+        const sym = m[1];
+        const body = m[2];
+        if (sym === "sh518880") {
+          const p = body.split("~");
+          const price = Number(p[3]);
+          const prev = Number(p[4]);
+          const open = Number(p[5]);
+          const volLots = Number(p[6]) || 0;
+          const dtRaw = String(p[30] || "");
+          const chg = Number(p[31]);
+          const chgPct = Number(p[32]);
+          const high = Number(p[33]);
+          const low = Number(p[34]);
+          const date =
+            dtRaw.length >= 8 && /^\d{8}/.test(dtRaw)
+              ? `${dtRaw.slice(0, 4)}-${dtRaw.slice(4, 6)}-${dtRaw.slice(6, 8)}`
+              : getLiveTradeDate("etf518880", 0);
+          if (price > 0) {
+            out.etf518880 = {
+              date,
+              price,
+              prev: prev > 0 ? prev : price,
+              open: open > 0 ? open : price,
+              high: high > 0 ? high : price,
+              low: low > 0 ? low : price,
+              chg: Number.isFinite(chg) ? chg : Number((price - (prev > 0 ? prev : price)).toFixed(3)),
+              chgPct: Number.isFinite(chgPct) ? chgPct : 0,
+              volume: Math.round(volLots * 100),
+            };
+          }
+        } else if (sym === "hf_GC" || sym === "hf_XAU") {
+          const p = body.split(",");
+          const price = Number(p[0]);
+          const chgPct = Number(p[1]);
+          const high = Number(p[4]);
+          const low = Number(p[5]);
+          const prev = Number(p[7]);
+          const open = Number(p[8]);
+          const date = /^\d{4}-\d{2}-\d{2}$/.test(String(p[12] || ""))
+            ? String(p[12])
+            : getLiveTradeDate("gc", 0);
+          if (price > 0) {
+            const basePrev = prev > 0 ? prev : price;
+            const chg = Number((price - basePrev).toFixed(2));
+            const key = sym === "hf_GC" ? "gc" : "xau";
+            out[key] = {
+              date,
+              price,
+              prev: basePrev,
+              open: open > 0 ? open : price,
+              high: high > 0 ? high : price,
+              low: low > 0 ? low : price,
+              chg,
+              chgPct: Number.isFinite(chgPct) ? chgPct : basePrev > 0 ? Number(((chg / basePrev) * 100).toFixed(2)) : 0,
+              volume: 0,
+            };
+          }
+        } else if (sym === "whUSDCNY") {
+          const p = body.split("~");
+          const fx = Number(p[3]);
+          if (fx > 4 && fx < 12) {
+            out.fx = fx;
+          }
+        }
+      }
+    } catch (_) {}
+    return out;
   }
 
   function pad2(n) {
@@ -2359,239 +2524,481 @@
 
   async function fetchLiveQuotes(manual = false) {
     if (!state.data || !state.data.quotes) return;
+    if (state.liveInFlight && !manual) return;
+    if (state.liveRetryTimer) {
+      clearTimeout(state.liveRetryTimer);
+      state.liveRetryTimer = null;
+    }
+    if (manual) state.liveRetryCount = 0;
+
+    state.liveInFlight = true;
     const btn = document.getElementById("btn-refresh-live");
     if (manual && btn) btn.textContent = "刷新中...";
 
-    const isFirstLive = !state.liveStatus;
-    let updated = false;
-    const q = state.data.quotes;
-    const prevGc = q.gc.price;
-    const prevAu = q.au0.price;
-    const prevAutd = q.autd.price;
+    try {
+      const isFirstLive = !state.liveStatus;
+      let updated = false;
+      const q = state.data.quotes;
+      const prevGc = q.gc.price;
+      const prevAu = q.au0.price;
+      const prevAutd = q.autd.price;
 
-    // Dynamically include every active SHFE option underlying contract (e.g. 113.au2701, 113.au2702...)
-    const shfeContracts = (state.data.shfe_options && state.data.shfe_options.contracts) || {};
-    const shfeCodes = Object.keys(shfeContracts).filter((c) => /^au\d{4}$/i.test(c));
-    const secids = [
-      "1.518880",
-      "113.aum",
-      "118.AUTD",
-      "122.XAU",
-      "101.GC00Y",
-      "133.USDCNH",
-      ...shfeCodes.map((c) => `113.${c.toLowerCase()}`),
-    ].join(",");
+      // Dynamically include every active SHFE option underlying contract (e.g. 113.au2701, 113.au2702...)
+      const shfeContracts = (state.data.shfe_options && state.data.shfe_options.contracts) || {};
+      const shfeCodes = Object.keys(shfeContracts).filter((c) => /^au\d{4}$/i.test(c));
+      const secids = [
+        "1.518880",
+        "113.aum",
+        "118.AUTD",
+        "122.XAU",
+        "101.GC00Y",
+        "133.USDCNH",
+        ...shfeCodes.map((c) => `113.${c.toLowerCase()}`),
+      ].join(",");
 
-    const liveShfePrices = {};
-    const liveCandles = {};
+      const liveShfePrices = {};
+      const liveCandles = {};
+      const got = {
+        etf518880: false,
+        shfe: false,
+        autd: false,
+        xau: false,
+        gc: false,
+        fx: false,
+      };
 
-    // 1. Eastmoney real-time multi-market quotes (try push2 + push2delay, with JSONP fallback)
-    const emHosts = ["push2.eastmoney.com", "push2delay.eastmoney.com"];
-    let emJson = null;
-    for (const host of emHosts) {
-      const baseUrl =
-        `https://${host}/api/qt/ulist.np/get?fltt=2&invt=2` +
-        `&fields=f2,f3,f4,f5,f12,f15,f16,f17,f18,f124&secids=${encodeURIComponent(secids)}&_=${Date.now()}`;
-      try {
-        const resp = await fetch(baseUrl, { cache: "no-store" });
-        if (resp.ok) {
-          const j = await resp.json();
-          if (j && j.data && j.data.diff && j.data.diff.length) {
-            emJson = j;
-            break;
+      // Tier 1: Eastmoney batch real-time quotes (2 quick rounds across push2 + push2delay, timeout-bounded)
+      const emHosts = ["push2.eastmoney.com", "push2delay.eastmoney.com"];
+      let emJson = null;
+      for (let round = 0; round < 2 && !emJson; round++) {
+        if (round > 0) await sleepMs(260);
+        for (const host of emHosts) {
+          const baseUrl =
+            `https://${host}/api/qt/ulist.np/get?fltt=2&invt=2` +
+            `&fields=f2,f3,f4,f5,f12,f15,f16,f17,f18,f124&secids=${encodeURIComponent(secids)}&_=${Date.now()}_${round}`;
+          try {
+            const resp = await fetchWithTimeout(baseUrl, 4000);
+            if (resp.ok) {
+              const j = await resp.json();
+              if (j && j.data && j.data.diff && j.data.diff.length) {
+                emJson = j;
+                break;
+              }
+            }
+          } catch (err) {
+            if (!err || err.name !== "AbortError") {
+              try {
+                const j = await fetchJsonp(baseUrl, 3500);
+                if (j && j.data && j.data.diff && j.data.diff.length) {
+                  emJson = j;
+                  break;
+                }
+              } catch (_) {}
+            }
           }
         }
-      } catch (_) {
+      }
+
+      if (emJson) {
+        const items = (emJson.data && emJson.data.diff) || [];
+        const validNum = (v) => v !== null && v !== undefined && v !== "-" && Number.isFinite(Number(v)) && Number(v) > 0;
+
+        items.forEach((it) => {
+          const code = String(it.f12 || "").toUpperCase();
+          if (!validNum(it.f2)) return;
+          const price = Number(it.f2);
+          const chgPct = Number.isFinite(Number(it.f3)) ? Number(it.f3) : 0;
+          const chg = Number.isFinite(Number(it.f4)) ? Number(it.f4) : 0;
+          const volRaw = validNum(it.f5) ? Number(it.f5) : 0;
+          const high = validNum(it.f15) ? Number(it.f15) : price;
+          const low = validNum(it.f16) ? Number(it.f16) : price;
+          const open = validNum(it.f17) ? Number(it.f17) : price;
+          const prev = validNum(it.f18) ? Number(it.f18) : price - chg;
+          const tsSec = validNum(it.f124) ? Number(it.f124) : 0;
+
+          if (code === "518880") {
+            q.etf518880.price = price;
+            q.etf518880.change = chg;
+            q.etf518880.change_pct = chgPct;
+            q.etf518880.open = open;
+            q.etf518880.high = high;
+            q.etf518880.low = low;
+            q.etf518880.prev_close = prev;
+            liveCandles.etf518880 = {
+              date: getLiveTradeDate("etf518880", tsSec),
+              open,
+              high,
+              low,
+              price,
+              volume: Math.round(volRaw * 100), // Eastmoney ETF f5 is in lots (100 shares/lot)
+            };
+            got.etf518880 = true;
+            updated = true;
+          } else if (code === "AUM") {
+            q.au0.price = price;
+            q.au0.change = chg;
+            q.au0.change_pct = chgPct;
+            q.au0.open = open;
+            q.au0.high = high;
+            q.au0.low = low;
+            q.au0.prev_close = prev;
+            liveCandles.shfe = {
+              date: getLiveTradeDate("shfe", tsSec),
+              open,
+              high,
+              low,
+              price,
+              volume: Math.round(volRaw),
+            };
+            got.shfe = true;
+            updated = true;
+          } else if (code === "AUTD") {
+            q.autd.price = price;
+            q.autd.change = chg;
+            q.autd.change_pct = chgPct;
+            q.autd.high = high;
+            q.autd.low = low;
+            q.autd.prev_close = prev;
+            got.autd = true;
+            updated = true;
+          } else if (code === "XAU") {
+            q.xau.price = price;
+            q.xau.change = chg;
+            q.xau.change_pct = chgPct;
+            q.xau.open = open;
+            q.xau.high = high;
+            q.xau.low = low;
+            q.xau.prev_close = prev;
+            liveCandles.xau = {
+              date: getLiveTradeDate("gc", tsSec),
+              open,
+              high,
+              low,
+              price,
+              volume: 0,
+            };
+            got.xau = true;
+            updated = true;
+          } else if (code === "GC00Y") {
+            q.gc.price = price;
+            q.gc.change = chg;
+            q.gc.change_pct = chgPct;
+            q.gc.open = open;
+            q.gc.high = high;
+            q.gc.low = low;
+            q.gc.prev_close = prev;
+            liveCandles.gc = {
+              date: getLiveTradeDate("gc", tsSec),
+              open,
+              high,
+              low,
+              price,
+              volume: Math.round(volRaw),
+            };
+            got.gc = true;
+            updated = true;
+          } else if (code === "USDCNH") {
+            if (price > 4 && price < 12) {
+              q.usdcny = price;
+              if (state.data.conversions) state.data.conversions.usdcny = price;
+              state.liveFx = true;
+              got.fx = true;
+              updated = true;
+            }
+          } else if (/^AU\d{4}$/.test(code)) {
+            liveShfePrices[code.toLowerCase()] = price;
+            updated = true;
+          }
+        });
+      }
+
+      // Tier 2: Eastmoney push2his parallel backup cluster when push2/push2delay returned 502 or missed core items
+      const hisTasks = [];
+      if (!got.etf518880) hisTasks.push({ key: "etf518880", secid: "1.518880" });
+      if (!got.shfe) hisTasks.push({ key: "shfe", secid: "113.aum" });
+      if (!got.autd) hisTasks.push({ key: "autd", secid: "118.AUTD" });
+      if (!got.xau) hisTasks.push({ key: "xau", secid: "122.XAU" });
+      if (!got.gc) hisTasks.push({ key: "gc", secid: "101.GC00Y" });
+      if (!got.fx) hisTasks.push({ key: "fx", secid: "133.USDCNH" });
+
+      if (hisTasks.length) {
+        // Also fetch the active/default SHFE option underlying contract if push2 batch missed it
+        const activeShfe =
+          state.source === "shfe" && state.contractCode && /^au\d{4}$/i.test(state.contractCode)
+            ? state.contractCode.toLowerCase()
+            : state.data.shfe_options && /^au\d{4}$/i.test(String(state.data.shfe_options.default_contract || ""))
+            ? String(state.data.shfe_options.default_contract).toLowerCase()
+            : null;
+        if (activeShfe && !(liveShfePrices[activeShfe] > 0)) {
+          hisTasks.push({ key: `shfe_${activeShfe}`, secid: `113.${activeShfe}`, shfeCode: activeShfe });
+        }
+
+        const results = await Promise.allSettled(
+          hisTasks.map(async (t) => ({ task: t, data: await fetchPush2HisQuote(t.secid, 4500) }))
+        );
+        results.forEach((res) => {
+          if (res.status !== "fulfilled" || !res.value || !res.value.data) return;
+          const { task, data: d } = res.value;
+          if (task.key === "etf518880") {
+            q.etf518880.price = d.price;
+            q.etf518880.change = d.chg;
+            q.etf518880.change_pct = d.chgPct;
+            q.etf518880.open = d.open;
+            q.etf518880.high = d.high;
+            q.etf518880.low = d.low;
+            q.etf518880.prev_close = d.prev;
+            liveCandles.etf518880 = {
+              date: d.date,
+              open: d.open,
+              high: d.high,
+              low: d.low,
+              price: d.price,
+              volume: Math.round(d.volRaw * 100),
+            };
+            got.etf518880 = true;
+            updated = true;
+          } else if (task.key === "shfe") {
+            q.au0.price = d.price;
+            q.au0.change = d.chg;
+            q.au0.change_pct = d.chgPct;
+            q.au0.open = d.open;
+            q.au0.high = d.high;
+            q.au0.low = d.low;
+            q.au0.prev_close = d.prev;
+            liveCandles.shfe = {
+              date: d.date,
+              open: d.open,
+              high: d.high,
+              low: d.low,
+              price: d.price,
+              volume: Math.round(d.volRaw),
+            };
+            got.shfe = true;
+            updated = true;
+          } else if (task.key === "autd") {
+            q.autd.price = d.price;
+            q.autd.change = d.chg;
+            q.autd.change_pct = d.chgPct;
+            q.autd.high = d.high;
+            q.autd.low = d.low;
+            q.autd.prev_close = d.prev;
+            got.autd = true;
+            updated = true;
+          } else if (task.key === "xau") {
+            q.xau.price = d.price;
+            q.xau.change = d.chg;
+            q.xau.change_pct = d.chgPct;
+            q.xau.open = d.open;
+            q.xau.high = d.high;
+            q.xau.low = d.low;
+            q.xau.prev_close = d.prev;
+            liveCandles.xau = {
+              date: d.date,
+              open: d.open,
+              high: d.high,
+              low: d.low,
+              price: d.price,
+              volume: 0,
+            };
+            got.xau = true;
+            updated = true;
+          } else if (task.key === "gc") {
+            q.gc.price = d.price;
+            q.gc.change = d.chg;
+            q.gc.change_pct = d.chgPct;
+            q.gc.open = d.open;
+            q.gc.high = d.high;
+            q.gc.low = d.low;
+            q.gc.prev_close = d.prev;
+            liveCandles.gc = {
+              date: d.date,
+              open: d.open,
+              high: d.high,
+              low: d.low,
+              price: d.price,
+              volume: Math.round(d.volRaw),
+            };
+            got.gc = true;
+            updated = true;
+          } else if (task.key === "fx") {
+            if (d.price > 4 && d.price < 12) {
+              q.usdcny = d.price;
+              if (state.data.conversions) state.data.conversions.usdcny = d.price;
+              state.liveFx = true;
+              got.fx = true;
+              updated = true;
+            }
+          } else if (task.shfeCode) {
+            liveShfePrices[task.shfeCode] = d.price;
+            updated = true;
+          }
+        });
+      }
+
+      // Tier 3: Independent Tencent qt.gtimg.cn backup (CORS: *) if any of ETF / XAU / GC / FX is still missing
+      if (!got.etf518880 || !got.xau || !got.gc || !got.fx) {
+        const qq = await fetchTencentFallbackQuotes(4500);
+        if (!got.etf518880 && qq.etf518880) {
+          const d = qq.etf518880;
+          q.etf518880.price = d.price;
+          q.etf518880.change = d.chg;
+          q.etf518880.change_pct = d.chgPct;
+          q.etf518880.open = d.open;
+          q.etf518880.high = d.high;
+          q.etf518880.low = d.low;
+          q.etf518880.prev_close = d.prev;
+          liveCandles.etf518880 = {
+            date: d.date,
+            open: d.open,
+            high: d.high,
+            low: d.low,
+            price: d.price,
+            volume: d.volume,
+          };
+          got.etf518880 = true;
+          updated = true;
+        }
+        if (!got.gc && qq.gc) {
+          const d = qq.gc;
+          q.gc.price = d.price;
+          q.gc.change = d.chg;
+          q.gc.change_pct = d.chgPct;
+          q.gc.open = d.open;
+          q.gc.high = d.high;
+          q.gc.low = d.low;
+          q.gc.prev_close = d.prev;
+          liveCandles.gc = {
+            date: d.date,
+            open: d.open,
+            high: d.high,
+            low: d.low,
+            price: d.price,
+            volume: 0,
+          };
+          got.gc = true;
+          updated = true;
+        }
+        if (!got.xau && qq.xau) {
+          const d = qq.xau;
+          q.xau.price = d.price;
+          q.xau.change = d.chg;
+          q.xau.change_pct = d.chgPct;
+          q.xau.open = d.open;
+          q.xau.high = d.high;
+          q.xau.low = d.low;
+          q.xau.prev_close = d.prev;
+          liveCandles.xau = {
+            date: d.date,
+            open: d.open,
+            high: d.high,
+            low: d.low,
+            price: d.price,
+            volume: 0,
+          };
+          got.xau = true;
+          updated = true;
+        }
+        if (!got.fx && qq.fx > 4 && qq.fx < 12) {
+          q.usdcny = qq.fx;
+          if (state.data.conversions) state.data.conversions.usdcny = qq.fx;
+          state.liveFx = true;
+          got.fx = true;
+          updated = true;
+        }
+      }
+
+      // Tier 4: Final international XAU fallback via Gold-API (CORS: *) if XAU still missing
+      if (!got.xau) {
         try {
-          const j = await fetchJsonp(baseUrl);
-          if (j && j.data && j.data.diff && j.data.diff.length) {
-            emJson = j;
-            break;
+          const r2 = await fetchWithTimeout("https://api.gold-api.com/price/XAU", 4500);
+          if (r2.ok) {
+            const j2 = await r2.json();
+            if (j2 && Number(j2.price) > 0) {
+              const p = Number(j2.price);
+              q.xau.price = Number(p.toFixed(2));
+              if (q.xau.prev_close > 0) {
+                q.xau.change = Number((p - q.xau.prev_close).toFixed(2));
+                q.xau.change_pct = Number(((q.xau.change / q.xau.prev_close) * 100).toFixed(2));
+              }
+              got.xau = true;
+              updated = true;
+            }
           }
         } catch (_) {}
       }
-    }
 
-    if (emJson) {
-      const items = (emJson.data && emJson.data.diff) || [];
-      const validNum = (v) => v !== null && v !== undefined && v !== "-" && Number.isFinite(Number(v)) && Number(v) > 0;
+      if (updated) {
+        q.cn_basis = Number((q.au0.price - q.autd.price).toFixed(2));
+        q.intl_basis = Number((q.gc.price - q.xau.price).toFixed(2));
 
-      items.forEach((it) => {
-        const code = String(it.f12 || "").toUpperCase();
-        if (!validNum(it.f2)) return;
-        const price = Number(it.f2);
-        const chgPct = Number.isFinite(Number(it.f3)) ? Number(it.f3) : 0;
-        const chg = Number.isFinite(Number(it.f4)) ? Number(it.f4) : 0;
-        const volRaw = validNum(it.f5) ? Number(it.f5) : 0;
-        const high = validNum(it.f15) ? Number(it.f15) : price;
-        const low = validNum(it.f16) ? Number(it.f16) : price;
-        const open = validNum(it.f17) ? Number(it.f17) : price;
-        const prev = validNum(it.f18) ? Number(it.f18) : price - chg;
-        const tsSec = validNum(it.f124) ? Number(it.f124) : 0;
-
-        if (code === "518880") {
-          q.etf518880.price = price;
-          q.etf518880.change = chg;
-          q.etf518880.change_pct = chgPct;
-          q.etf518880.open = open;
-          q.etf518880.high = high;
-          q.etf518880.low = low;
-          q.etf518880.prev_close = prev;
-          liveCandles.etf518880 = {
-            date: getLiveTradeDate("etf518880", tsSec),
-            open,
-            high,
-            low,
-            price,
-            volume: Math.round(volRaw * 100), // Eastmoney ETF f5 is in lots (100 shares/lot)
-          };
-          updated = true;
-        } else if (code === "AUM") {
-          q.au0.price = price;
-          q.au0.change = chg;
-          q.au0.change_pct = chgPct;
-          q.au0.open = open;
-          q.au0.high = high;
-          q.au0.low = low;
-          q.au0.prev_close = prev;
-          liveCandles.shfe = {
-            date: getLiveTradeDate("shfe", tsSec),
-            open,
-            high,
-            low,
-            price,
-            volume: Math.round(volRaw),
-          };
-          updated = true;
-        } else if (code === "AUTD") {
-          q.autd.price = price;
-          q.autd.change = chg;
-          q.autd.change_pct = chgPct;
-          q.autd.high = high;
-          q.autd.low = low;
-          q.autd.prev_close = prev;
-          updated = true;
-        } else if (code === "XAU") {
-          q.xau.price = price;
-          q.xau.change = chg;
-          q.xau.change_pct = chgPct;
-          q.xau.open = open;
-          q.xau.high = high;
-          q.xau.low = low;
-          q.xau.prev_close = prev;
-          liveCandles.xau = {
-            date: getLiveTradeDate("gc", tsSec),
-            open,
-            high,
-            low,
-            price,
-            volume: 0,
-          };
-          updated = true;
-        } else if (code === "GC00Y") {
-          q.gc.price = price;
-          q.gc.change = chg;
-          q.gc.change_pct = chgPct;
-          q.gc.open = open;
-          q.gc.high = high;
-          q.gc.low = low;
-          q.gc.prev_close = prev;
-          liveCandles.gc = {
-            date: getLiveTradeDate("gc", tsSec),
-            open,
-            high,
-            low,
-            price,
-            volume: Math.round(volRaw),
-          };
-          updated = true;
-        } else if (code === "USDCNH") {
-          if (price > 4 && price < 12) {
-            q.usdcny = price;
-            if (state.data.conversions) state.data.conversions.usdcny = price;
-            state.liveFx = true;
-            updated = true;
-          }
-        } else if (/^AU\d{4}$/.test(code)) {
-          liveShfePrices[code.toLowerCase()] = price;
-          updated = true;
+        // Sync latest live futures price into BOTH CME and SHFE option contracts!
+        if (state.data.cme_options && state.data.cme_options.contracts) {
+          Object.values(state.data.cme_options.contracts).forEach((c) => {
+            c.underlying_price = q.gc.price;
+          });
         }
-      });
-    }
-
-    // 2. Fallback for international XAU spot via Gold-API (CORS: *) if Eastmoney unreachable
-    if (!updated) {
-      try {
-        const r2 = await fetch("https://api.gold-api.com/price/XAU", { cache: "no-store" });
-        if (r2.ok) {
-          const j2 = await r2.json();
-          if (j2 && Number(j2.price) > 0) {
-            const p = Number(j2.price);
-            q.xau.price = Number(p.toFixed(2));
-            if (q.xau.prev_close > 0) {
-              q.xau.change = Number((p - q.xau.prev_close).toFixed(2));
-              q.xau.change_pct = Number(((q.xau.change / q.xau.prev_close) * 100).toFixed(2));
+        if (state.data.shfe_options) {
+          state.data.shfe_options.underlying_price = q.au0.price;
+          state.data.shfe_options.spot_price = q.autd.price;
+          Object.entries(shfeContracts).forEach(([code, c]) => {
+            const exactLive = liveShfePrices[code.toLowerCase()];
+            if (exactLive > 0) {
+              c.futures_price = exactLive;
+            } else if (q.au0.price > 0) {
+              c.futures_price = q.au0.price;
             }
-            updated = true;
-          }
+          });
         }
-      } catch (_) {}
-    }
 
-    if (updated) {
-      q.cn_basis = Number((q.au0.price - q.autd.price).toFixed(2));
-      q.intl_basis = Number((q.gc.price - q.xau.price).toFixed(2));
+        // Sync real-time K-line candles + live 20D HV for ETF 518880, XAU, SHFE AU, and COMEX GC
+        let trendChanged = false;
+        if (liveCandles.etf518880 && upsertLiveTrendBar("etf518880", liveCandles.etf518880)) trendChanged = true;
+        if (liveCandles.xau && upsertLiveTrendBar("xau", liveCandles.xau)) trendChanged = true;
+        if (liveCandles.shfe && upsertLiveTrendBar("shfe", liveCandles.shfe)) trendChanged = true;
+        if (liveCandles.gc && upsertLiveTrendBar("gc", liveCandles.gc)) trendChanged = true;
 
-      // Sync latest live futures price into BOTH CME and SHFE option contracts!
-      if (state.data.cme_options && state.data.cme_options.contracts) {
-        Object.values(state.data.cme_options.contracts).forEach((c) => {
-          c.underlying_price = q.gc.price;
-        });
+        const now = new Date();
+        state.liveStatus = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+        renderQuotes();
+        refreshConverterOnLiveTick();
+
+        // Re-render wing panel silently on first live quote sync, or whenever price/basis moved
+        if (
+          isFirstLive ||
+          manual ||
+          Math.abs(q.gc.price - prevGc) >= 0.3 ||
+          Math.abs(q.au0.price - prevAu) >= 0.05 ||
+          Math.abs(q.autd.price - prevAutd) >= 0.05
+        ) {
+          renderWingPanel(true);
+        }
+
+        // Silently update K-line & 20D HV charts in-place without flicker (option charts 3 & 4 stay post-close only)
+        if (trendChanged || isFirstLive || manual) {
+          renderTrendChart1(true);
+          renderTrendChart2(true);
+        }
       }
-      if (state.data.shfe_options) {
-        state.data.shfe_options.underlying_price = q.au0.price;
-        state.data.shfe_options.spot_price = q.autd.price;
-        Object.entries(shfeContracts).forEach(([code, c]) => {
-          const exactLive = liveShfePrices[code.toLowerCase()];
-          if (exactLive > 0) {
-            c.futures_price = exactLive;
-          } else if (q.au0.price > 0) {
-            c.futures_price = q.au0.price;
+
+      // Fast automatic retry (1.5s -> 3.5s -> 7s) if any of the 4 core K-line instruments missed live quotes
+      const allCoreReady = got.etf518880 && got.shfe && got.xau && got.gc;
+      if (allCoreReady) {
+        state.liveRetryCount = 0;
+      } else if (state.liveRetryCount < 3 && document.visibilityState === "visible") {
+        const retryDelays = [1500, 3500, 7000];
+        const delayMs = retryDelays[state.liveRetryCount] || 5000;
+        state.liveRetryCount += 1;
+        state.liveRetryTimer = setTimeout(() => {
+          state.liveRetryTimer = null;
+          if (document.visibilityState === "visible") {
+            fetchLiveQuotes(false);
           }
-        });
+        }, delayMs);
       }
-
-      // Sync real-time K-line candles + live 20D HV for ETF 518880, XAU, SHFE AU, and COMEX GC
-      let trendChanged = false;
-      if (liveCandles.etf518880 && upsertLiveTrendBar("etf518880", liveCandles.etf518880)) trendChanged = true;
-      if (liveCandles.xau && upsertLiveTrendBar("xau", liveCandles.xau)) trendChanged = true;
-      if (liveCandles.shfe && upsertLiveTrendBar("shfe", liveCandles.shfe)) trendChanged = true;
-      if (liveCandles.gc && upsertLiveTrendBar("gc", liveCandles.gc)) trendChanged = true;
-
-      const now = new Date();
-      state.liveStatus = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
-      renderQuotes();
-      refreshConverterOnLiveTick();
-
-      // Re-render wing panel silently on first live quote sync, or whenever price/basis moved
-      if (
-        isFirstLive ||
-        manual ||
-        Math.abs(q.gc.price - prevGc) >= 0.3 ||
-        Math.abs(q.au0.price - prevAu) >= 0.05 ||
-        Math.abs(q.autd.price - prevAutd) >= 0.05
-      ) {
-        renderWingPanel(true);
-      }
-
-      // Silently update K-line & 20D HV charts in-place without flicker (option charts 3 & 4 stay post-close only)
-      if (trendChanged || isFirstLive || manual) {
-        renderTrendChart1(true);
-        renderTrendChart2(true);
-      }
+    } finally {
+      state.liveInFlight = false;
+      if (manual && btn) btn.textContent = "刷新行情";
     }
-
-    if (manual && btn) btn.textContent = "刷新行情";
   }
 
   function startLivePolling() {
@@ -2599,11 +3006,13 @@
     // Refresh live prices every 30 seconds only when tab is active/visible
     state.liveTimer = setInterval(() => {
       if (document.visibilityState === "visible") {
+        state.liveRetryCount = 0;
         fetchLiveQuotes(false);
       }
     }, 30000);
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
+        state.liveRetryCount = 0;
         fetchLiveQuotes(false);
       }
     });
