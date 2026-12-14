@@ -1005,18 +1005,39 @@
 
   // ---------- Right Column Trend Charts ----------
 
-  /** Helper to format Chinese candlestick + overlay tooltip */
-  function formatCandleTooltip(params, rows, dec, unit, extrasFn) {
+  /** Helper to format Chinese candlestick + overlay tooltip (daily % change vs previous trading day's close) */
+  function formatCandleTooltip(params, rows, dec, unit, extrasFn, prevBeforeFirst = null) {
     if (!params || !params.length) return "";
     const idx = params[0].dataIndex;
     const r = rows[idx];
     if (!r) return "";
-    const chg = r.close - r.open;
-    const chgPct = r.open ? (chg / r.open) * 100 : 0;
-    const color = chg > 0 ? "#ff8274" : chg < 0 ? "#4fd1a5" : "#d8d4cc";
+    const prevRow = idx > 0 ? rows[idx - 1] : prevBeforeFirst;
+    const prevClose =
+      prevRow && Number(prevRow.close) > 0
+        ? Number(prevRow.close)
+        : Number(r.prev_close) > 0
+        ? Number(r.prev_close)
+        : null;
+    const hasPrev = prevClose != null && prevClose > 0;
+    const chg = hasPrev ? r.close - prevClose : null;
+    const chgPct = hasPrev ? (chg / prevClose) * 100 : null;
+    const color =
+      chg != null
+        ? chg > 0
+          ? "#ff8274"
+          : chg < 0
+          ? "#4fd1a5"
+          : "#d8d4cc"
+        : r.close > r.open
+        ? "#ff8274"
+        : r.close < r.open
+        ? "#4fd1a5"
+        : "#d8d4cc";
+    const chgPctHtml =
+      chgPct != null ? ` <span style="color:${color}">(${fmtSigned(chgPct, 2, "%")})</span>` : "";
     const lines = [
       `<div style="font-weight:700;margin-bottom:4px;border-bottom:1px solid rgba(255,255,255,0.16);padding-bottom:3px;">${r.date}${r.isLive ? ' <span style="color:#4fd1a5;font-weight:600;">(实时)</span>' : ""}</div>`,
-      `<div>开盘: <b>${fmtNum(r.open, dec)}</b> &nbsp; 收盘: <b style="color:${color}">${fmtNum(r.close, dec)}</b> (${fmtSigned(chgPct, 2, "%")})</div>`,
+      `<div>开盘: <b>${fmtNum(r.open, dec)}</b> &nbsp; 收盘: <b style="color:${color}">${fmtNum(r.close, dec)}</b>${chgPctHtml}</div>`,
       `<div>最高: <b>${fmtNum(r.high, dec)}</b> &nbsp; 最低: <b>${fmtNum(r.low, dec)}</b>${unit ? ` <span style="color:#aaa;">${unit}</span>` : ""}</div>`,
     ];
     if (extrasFn) {
@@ -1103,6 +1124,7 @@
     const key = state.t1Series;
     const allRows = (state.data.trends && state.data.trends[key]) || [];
     const rows = allRows.slice(-TREND_WINDOW.priceMp);
+    const prevBeforeFirst = allRows.length > rows.length ? allRows[allRows.length - rows.length - 1] : null;
     if (!charts.priceMp) {
       charts.priceMp = echarts.init(document.getElementById("chart-price-mp"));
     }
@@ -1186,16 +1208,23 @@
           borderColor: "#575249",
           textStyle: { color: "#f6f5f1", fontSize: 11.5 },
           formatter: (params) =>
-            formatCandleTooltip(params, rows, meta.dec, meta.unit, (r) => {
-              const out = [];
-              if (showMpLine && r.max_pain != null) {
-                out.push(`<div style="color:#f5c249;">最大痛苦价值 (Max Pain): <b>${fmtNum(r.max_pain, meta.dec)}</b></div>`);
-              }
-              if (hasVol && r.volume) {
-                out.push(`<div style="color:#bfb9ad;">成交量: <b>${fmtInt(r.volume)}</b></div>`);
-              }
-              return out;
-            }),
+            formatCandleTooltip(
+              params,
+              rows,
+              meta.dec,
+              meta.unit,
+              (r) => {
+                const out = [];
+                if (showMpLine && r.max_pain != null) {
+                  out.push(`<div style="color:#f5c249;">最大痛苦价值 (Max Pain): <b>${fmtNum(r.max_pain, meta.dec)}</b></div>`);
+                }
+                if (hasVol && r.volume) {
+                  out.push(`<div style="color:#bfb9ad;">成交量: <b>${fmtInt(r.volume)}</b></div>`);
+                }
+                return out;
+              },
+              prevBeforeFirst
+            ),
         },
         grid: [{ left: 52, right: hasVol ? 56 : 16, top: 28, bottom: 26 }],
         xAxis: {
@@ -1235,6 +1264,7 @@
     const src = state.t2Source;
     const allRows = state.data.trends[src === "gc" ? "gc" : "shfe"] || [];
     const rows = allRows.slice(-TREND_WINDOW.vol);
+    const prevBeforeFirst = allRows.length > rows.length ? allRows[allRows.length - rows.length - 1] : null;
     if (!charts.vol) charts.vol = echarts.init(document.getElementById("chart-vol"));
 
     const dec = src === "gc" ? 1 : 2;
@@ -1327,15 +1357,22 @@
           borderColor: "#575249",
           textStyle: { color: "#f6f5f1", fontSize: 11.5 },
           formatter: (params) =>
-            formatCandleTooltip(params, rows, dec, unit, (r) => {
-              const out = [];
-              if (hasIv && r.iv != null) out.push(`<div style="color:#78b3f5;">IV 隐含波动率: <b>${r.iv}%</b></div>`);
-              if (r.hv != null) out.push(`<div style="color:#f5c249;">HV 20日历史波动率: <b>${r.hv}%</b></div>`);
-              if (hasIv && r.iv != null && r.hv) {
-                out.push(`<div style="color:#ccc;">IV/HV 比值: <b>${(r.iv / r.hv).toFixed(2)}</b></div>`);
-              }
-              return out;
-            }),
+            formatCandleTooltip(
+              params,
+              rows,
+              dec,
+              unit,
+              (r) => {
+                const out = [];
+                if (hasIv && r.iv != null) out.push(`<div style="color:#78b3f5;">IV 隐含波动率: <b>${r.iv}%</b></div>`);
+                if (r.hv != null) out.push(`<div style="color:#f5c249;">HV 20日历史波动率: <b>${r.hv}%</b></div>`);
+                if (hasIv && r.iv != null && r.hv) {
+                  out.push(`<div style="color:#ccc;">IV/HV 比值: <b>${(r.iv / r.hv).toFixed(2)}</b></div>`);
+                }
+                return out;
+              },
+              prevBeforeFirst
+            ),
         },
         grid: { left: 52, right: 48, top: 28, bottom: 26 },
         xAxis: {
