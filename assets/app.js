@@ -33,6 +33,9 @@
     liveRetryCount: 0,
     liveInFlight: false,
     liveFx: false,           // true once 133.USDCNH live FX rate synced
+    userPickedContract: false,
+    liveMainCme: null,       // live detected COMEX GC main contract YYMM (e.g. "2702")
+    liveMainShfe: null,      // live detected SHFE AU main contract (e.g. "au2702")
     convCustom: false,       // true when user typed a custom price in the 3-way converter
     convDriver: null,        // 'etf' | 'autd' | 'xau' | null
     convUsePremium: true,    // include live domestic premium (default ON)
@@ -167,6 +170,16 @@
 
     // 2. SHFE AU0
     const au0 = q.au0 || {};
+    const au0CodeEl = document.getElementById("q-au0-code");
+    if (au0CodeEl) {
+      const shfeMainTag =
+        au0.main_contract ||
+        (state.liveMainShfe ? state.liveMainShfe.replace(/^au/i, "") : "") ||
+        (state.data.shfe_options && state.data.shfe_options.default_contract
+          ? String(state.data.shfe_options.default_contract).replace(/^au/i, "")
+          : "");
+      au0CodeEl.textContent = shfeMainTag ? `SHFE AU · ${shfeMainTag}` : "SHFE AU";
+    }
     document.getElementById("q-au0-price").textContent = fmtNum(au0.price, 2);
     const au0ChgEl = document.getElementById("q-au0-chg");
     au0ChgEl.textContent = `${fmtSigned(au0.change, 2)} (${fmtSigned(au0.change_pct, 2, "%")})`;
@@ -194,6 +207,16 @@
 
     // 5. COMEX GC 纽约金
     const gc = q.gc || {};
+    const gcCodeEl = document.getElementById("q-gc-code");
+    if (gcCodeEl) {
+      const cmeMainTag =
+        gc.main_contract ||
+        state.liveMainCme ||
+        (state.data.cme_options && state.data.cme_options.default_contract
+          ? String(state.data.cme_options.default_contract)
+          : "");
+      gcCodeEl.textContent = cmeMainTag ? `GC · ${cmeMainTag}` : "GC";
+    }
     document.getElementById("q-gc-price").textContent = fmtNum(gc.price, 2);
     const gcChgEl = document.getElementById("q-gc-chg");
     gcChgEl.textContent = `${fmtSigned(gc.change, 2)} (${fmtSigned(gc.change_pct, 2, "%")})`;
@@ -249,19 +272,24 @@
       const isMain = code === ds.default_contract;
       opt.textContent =
         state.source === "shfe"
-          ? `${code.toUpperCase()} 合约${isMain ? " (主力)" : ""} · OI ${fmtInt(c.total_oi)}`
-          : `${c.label || code}${isMain ? " (主力)" : ""} · OI ${fmtInt(c.total_oi)}`;
+          ? `${code.toUpperCase()} 合约${isMain ? " (主连)" : ""} · OI ${fmtInt(c.total_oi)}`
+          : `${c.label || code}${isMain ? " (主连)" : ""} · OI ${fmtInt(c.total_oi)}`;
       if (code === state.contractCode) opt.selected = true;
       select.appendChild(opt);
     });
 
-    codes.slice(0, 6).forEach((code) => {
+    const pillCodes = codes.slice(0, 6);
+    if (ds.default_contract && contractsMap[ds.default_contract] && !pillCodes.includes(ds.default_contract)) {
+      pillCodes[pillCodes.length - 1] = ds.default_contract;
+    }
+    pillCodes.forEach((code) => {
       const c = contractsMap[code];
       const btn = document.createElement("button");
       btn.className = `pill-tab${code === state.contractCode ? " active" : ""}`;
-      btn.innerHTML = `${c.label || code}${code === ds.default_contract ? '<span class="main-dot" title="主力合约"></span>' : ""}`;
-      btn.title = `${code} | 到期: ${c.expiry || "--"} | 总存量: ${fmtInt(c.total_oi)}`;
+      btn.innerHTML = `${c.label || code}${code === ds.default_contract ? '<span class="main-dot" title="期货主连合约"></span>' : ""}`;
+      btn.title = `${code}${code === ds.default_contract ? " (期货主连)" : ""} | 到期: ${c.expiry || "--"} | 总存量: ${fmtInt(c.total_oi)}`;
       btn.addEventListener("click", () => {
+        state.userPickedContract = true;
         state.contractCode = code;
         state.wingActiveStrike = null;
         renderContractControls();
@@ -1005,27 +1033,32 @@
 
   // ---------- Right Column Trend Charts ----------
 
-  /** Helper to format Chinese candlestick + overlay tooltip (daily % change vs previous trading day's close) */
-  function formatCandleTooltip(params, rows, dec, unit, extrasFn, prevBeforeFirst = null) {
+  /** Helper to format Chinese candlestick + overlay tooltip (aligned 100% with top quote cards: official chg_pct / prev close or prev settle) */
+  function formatCandleTooltip(params, rows, dec, unit, extrasFn, prevBeforeFirst = null, opts = {}) {
     if (!params || !params.length) return "";
     const idx = params[0].dataIndex;
     const r = rows[idx];
     if (!r) return "";
     const prevRow = idx > 0 ? rows[idx - 1] : prevBeforeFirst;
-    const prevClose =
-      prevRow && Number(prevRow.close) > 0
-        ? Number(prevRow.close)
-        : Number(r.prev_close) > 0
-        ? Number(r.prev_close)
-        : null;
-    const hasPrev = prevClose != null && prevClose > 0;
-    const chg = hasPrev ? r.close - prevClose : null;
-    const chgPct = hasPrev ? (chg / prevClose) * 100 : null;
+    let chgPct = r.chg_pct != null && Number.isFinite(Number(r.chg_pct)) ? Number(r.chg_pct) : null;
+    if (chgPct == null) {
+      const prevBase =
+        opts.usePrevSettle && prevRow && Number(prevRow.settle) > 0
+          ? Number(prevRow.settle)
+          : prevRow && Number(prevRow.close) > 0
+          ? Number(prevRow.close)
+          : Number(r.prev_close) > 0
+          ? Number(r.prev_close)
+          : null;
+      if (prevBase != null && prevBase > 0) {
+        chgPct = ((r.close - prevBase) / prevBase) * 100;
+      }
+    }
     const color =
-      chg != null
-        ? chg > 0
+      chgPct != null
+        ? chgPct > 0
           ? "#ff8274"
-          : chg < 0
+          : chgPct < 0
           ? "#4fd1a5"
           : "#d8d4cc"
         : r.close > r.open
@@ -1223,7 +1256,8 @@
                 }
                 return out;
               },
-              prevBeforeFirst
+              prevBeforeFirst,
+              { usePrevSettle: key === "shfe" }
             ),
         },
         grid: [{ left: 52, right: hasVol ? 56 : 16, top: 28, bottom: 26 }],
@@ -1371,7 +1405,8 @@
                 }
                 return out;
               },
-              prevBeforeFirst
+              prevBeforeFirst,
+              { usePrevSettle: src === "shfe" }
             ),
         },
         grid: { left: 52, right: 48, top: 28, bottom: 26 },
@@ -1953,7 +1988,15 @@
     if (!codes.length) {
       throw new Error("未在 Excel 中识别出 CME American Options 月度期权数据");
     }
-    const defaultCode = codes.reduce((best, k) => (contracts[k].total_oi > contracts[best].total_oi ? k : best), codes[0]);
+    const mainMonths = new Set(["02", "04", "06", "08", "12"]);
+    const mainMonthCodes = codes.filter((k) => k.length === 4 && mainMonths.has(k.slice(2)));
+    const defaultCode =
+      state.liveMainCme && contracts[state.liveMainCme]
+        ? state.liveMainCme
+        : (mainMonthCodes.length ? mainMonthCodes : codes).reduce(
+            (best, k) => (contracts[k].total_oi > contracts[best].total_oi ? k : best),
+            mainMonthCodes.length ? mainMonthCodes[0] : codes[0]
+          );
     const rawName = String(filename || "VoiDetailsForProduct.xls");
     const dateMatch = rawName.match(/(20\d{2})[-_]?(\d{2})[-_]?(\d{2})/);
     const gcLatest =
@@ -2510,12 +2553,21 @@
     const high = Math.max(snap.high > 0 ? snap.high : snap.price, open, snap.price);
     const low = Math.min(snap.low > 0 ? snap.low : snap.price, open, snap.price);
     const vol = hasHistVol && snap.volume > 0 ? snap.volume : 0;
+    const snapChgPct = snap.chgPct != null && Number.isFinite(Number(snap.chgPct)) ? Number(snap.chgPct) : null;
+    const snapPrevClose = snap.prevClose > 0 ? Number(snap.prevClose) : null;
 
     let changed = false;
     if (last && last.date === snap.date) {
-      // Only overwrite if this bar is today's live/unsettled bar (never tamper with settled historical closes on weekends)
+      // Only overwrite OHLC if this bar is today's live/unsettled bar (never tamper with settled historical closes on weekends)
       const isSettledBar = Boolean(last.settle > 0 || last.opt_oi != null);
-      if (isSettledBar) return false;
+      if (isSettledBar) {
+        // Keep settled OHLC untouched, but ensure chg_pct matches the live card if prices match
+        if (snapChgPct != null && Math.abs(last.close - snap.price) < 0.1 && last.chg_pct !== snapChgPct) {
+          last.chg_pct = snapChgPct;
+          changed = true;
+        }
+        return changed;
+      }
       const newHigh = Math.max(Number(last.high) || high, high);
       const newLow = Math.min(Number(last.low) || low, low);
       if (
@@ -2523,6 +2575,7 @@
         last.high !== newHigh ||
         last.low !== newLow ||
         (vol > 0 && last.volume !== vol) ||
+        (snapChgPct != null && last.chg_pct !== snapChgPct) ||
         !last.isLive
       ) {
         if (!(last.open > 0)) last.open = open;
@@ -2530,6 +2583,8 @@
         last.low = newLow;
         last.close = snap.price;
         if (vol > 0) last.volume = vol;
+        if (snapChgPct != null) last.chg_pct = snapChgPct;
+        if (snapPrevClose != null) last.prev_close = snapPrevClose;
         last.isLive = true;
         const hv = computeLatestHv(rows, 20);
         if (hv != null) last.hv = hv;
@@ -2542,6 +2597,8 @@
         high,
         low,
         close: snap.price,
+        chg_pct: snapChgPct,
+        prev_close: snapPrevClose,
         volume: vol,
         hv: null,
         max_pain: null,
@@ -2556,7 +2613,174 @@
       if (hv != null) bar.hv = hv;
       changed = true;
     }
+
+    // For OTC XAU spot, if backend fell back to Sina (slight NY close cutoff diff vs Eastmoney card prev_close),
+    // align yesterday's close seamlessly so K-line yesterday close == top XAU card 昨收.
+    if (seriesKey === "xau" && snapPrevClose != null && rows.length >= 2) {
+      const curBar = rows[rows.length - 1];
+      const prevBar = rows[rows.length - 2];
+      if (curBar.date === snap.date && prevBar.date < snap.date && prevBar.close > 0) {
+        const diffRatio = Math.abs(prevBar.close - snapPrevClose) / snapPrevClose;
+        if (Math.abs(prevBar.close - snapPrevClose) >= 0.01 && diffRatio < 0.008) {
+          prevBar.close = snapPrevClose;
+          if (prevBar.high < snapPrevClose) prevBar.high = snapPrevClose;
+          if (prevBar.low > snapPrevClose) prevBar.low = snapPrevClose;
+          const prevPrev = rows.length >= 3 ? rows[rows.length - 3] : null;
+          if (prevPrev && prevPrev.close > 0) {
+            prevBar.chg_pct = Number((((prevBar.close - prevPrev.close) / prevPrev.close) * 100).toFixed(2));
+          }
+          const hv = computeLatestHv(rows, 20);
+          if (hv != null) curBar.hv = hv;
+          changed = true;
+        }
+      }
+    }
     return changed;
+  }
+
+  const CME_MONTH_CODE_MAP = {
+    F: "01", G: "02", H: "03", J: "04", K: "05", M: "06",
+    N: "07", Q: "08", U: "09", V: "10", X: "11", Z: "12",
+  };
+
+  /** Live auto-detection of current COMEX GC & SHFE AU main continuous contracts (主连) via Eastmoney */
+  async function fetchLiveMainContracts() {
+    if (!state.data) return;
+    const emHosts = ["push2.eastmoney.com", "push2delay.eastmoney.com"];
+
+    async function queryMarket(fs, pz) {
+      for (const host of emHosts) {
+        const url =
+          `https://${host}/api/qt/clist/get?pn=1&pz=${pz}&po=1&np=1&fltt=2&invt=2` +
+          `&fid=f5&fs=${encodeURIComponent(fs)}&fields=f2,f5,f12,f18&_=${Date.now()}`;
+        try {
+          const resp = await fetchWithTimeout(url, 4000);
+          if (resp.ok) {
+            const j = await resp.json();
+            if (j && j.data && Array.isArray(j.data.diff) && j.data.diff.length) {
+              return j.data.diff;
+            }
+          }
+        } catch (err) {
+          if (!err || err.name !== "AbortError") {
+            try {
+              const j = await fetchJsonp(url, 3500);
+              if (j && j.data && Array.isArray(j.data.diff) && j.data.diff.length) {
+                return j.data.diff;
+              }
+            } catch (_) {}
+          }
+        }
+      }
+      return [];
+    }
+
+    const [rows101, rows113] = await Promise.all([queryMarket("m:101", 60), queryMarket("m:113", 100)]);
+    let changedQuote = false;
+    let changedControls = false;
+    let switchedActive = false;
+
+    // 1. Detect COMEX Gold GC main contract (match GC00Y -> GC27G => "2702")
+    if (rows101.length) {
+      let ref = null;
+      const cands = [];
+      rows101.forEach((r) => {
+        const code = String(r.f12 || "").trim().toUpperCase();
+        const p = Number(r.f2) || 0;
+        const vol = Number(r.f5) || 0;
+        const prev = Number(r.f18) || 0;
+        if (code === "GC00Y") {
+          ref = { p, vol, prev };
+          return;
+        }
+        const m = code.match(/^GC(\d{2})([FGHJKMNQUVXZ])$/);
+        if (m && CME_MONTH_CODE_MAP[m[2]]) {
+          cands.push({ yymm: `${m[1]}${CME_MONTH_CODE_MAP[m[2]]}`, p, vol, prev });
+        }
+      });
+      if (cands.length) {
+        let best = null;
+        if (ref && ref.vol > 0) {
+          const exact = cands.filter((c) => c.vol === ref.vol && (!(ref.p > 0) || Math.abs(c.p - ref.p) <= 0.5));
+          if (exact.length) best = exact.sort((a, b) => b.vol - a.vol)[0].yymm;
+        }
+        if (!best && ref && ref.prev > 0) {
+          const byPrev = cands.filter((c) => Math.abs(c.prev - ref.prev) <= 0.2 && c.vol > 0);
+          if (byPrev.length) best = byPrev.sort((a, b) => b.vol - a.vol)[0].yymm;
+        }
+        if (!best) best = cands.sort((a, b) => b.vol - a.vol)[0].yymm;
+        if (best) {
+          state.liveMainCme = best;
+          if (state.data.quotes && state.data.quotes.gc && state.data.quotes.gc.main_contract !== best) {
+            state.data.quotes.gc.main_contract = best;
+            changedQuote = true;
+          }
+          const cmeDs = state.cmeLocal || state.data.cme_options;
+          if (cmeDs && cmeDs.contracts && cmeDs.contracts[best] && cmeDs.default_contract !== best) {
+            cmeDs.default_contract = best;
+            changedControls = true;
+            if (state.source === "cme" && !state.userPickedContract) {
+              state.contractCode = best;
+              state.wingActiveStrike = null;
+              switchedActive = true;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Detect SHFE Gold AU main contract (match aum -> au2702)
+    if (rows113.length) {
+      let ref = null;
+      const cands = [];
+      rows113.forEach((r) => {
+        const code = String(r.f12 || "").trim().toLowerCase();
+        const p = Number(r.f2) || 0;
+        const vol = Number(r.f5) || 0;
+        const prev = Number(r.f18) || 0;
+        if (code === "aum") {
+          ref = { p, vol, prev };
+          return;
+        }
+        if (/^au\d{4}$/.test(code)) {
+          cands.push({ code, p, vol, prev });
+        }
+      });
+      if (cands.length) {
+        let best = null;
+        if (ref && ref.vol > 0) {
+          const exact = cands.filter((c) => c.vol === ref.vol && (!(ref.p > 0) || Math.abs(c.p - ref.p) <= 0.5));
+          if (exact.length) best = exact.sort((a, b) => b.vol - a.vol)[0].code;
+        }
+        if (!best && ref && ref.prev > 0) {
+          const byPrev = cands.filter((c) => Math.abs(c.prev - ref.prev) <= 0.1 && c.vol > 0);
+          if (byPrev.length) best = byPrev.sort((a, b) => b.vol - a.vol)[0].code;
+        }
+        if (!best) best = cands.sort((a, b) => b.vol - a.vol)[0].code;
+        if (best) {
+          state.liveMainShfe = best;
+          const shortCode = best.replace(/^au/i, "");
+          if (state.data.quotes && state.data.quotes.au0 && state.data.quotes.au0.main_contract !== shortCode) {
+            state.data.quotes.au0.main_contract = shortCode;
+            changedQuote = true;
+          }
+          const shfeDs = state.data.shfe_options;
+          if (shfeDs && shfeDs.contracts && shfeDs.contracts[best] && shfeDs.default_contract !== best) {
+            shfeDs.default_contract = best;
+            changedControls = true;
+            if (state.source === "shfe" && !state.userPickedContract) {
+              state.contractCode = best;
+              state.wingActiveStrike = null;
+              switchedActive = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (changedQuote) renderQuotes();
+    if (changedControls) renderContractControls();
+    if (switchedActive) renderWingPanel(true);
   }
 
   async function fetchLiveQuotes(manual = false) {
@@ -2667,6 +2891,8 @@
               high,
               low,
               price,
+              prevClose: prev,
+              chgPct,
               volume: Math.round(volRaw * 100), // Eastmoney ETF f5 is in lots (100 shares/lot)
             };
             got.etf518880 = true;
@@ -2679,12 +2905,15 @@
             q.au0.high = high;
             q.au0.low = low;
             q.au0.prev_close = prev;
+            q.au0.prev_settle = Number((price - chg).toFixed(2));
             liveCandles.shfe = {
               date: getLiveTradeDate("shfe", tsSec),
               open,
               high,
               low,
               price,
+              prevClose: Number((price - chg).toFixed(2)),
+              chgPct,
               volume: Math.round(volRaw),
             };
             got.shfe = true;
@@ -2712,6 +2941,8 @@
               high,
               low,
               price,
+              prevClose: prev,
+              chgPct,
               volume: 0,
             };
             got.xau = true;
@@ -2730,6 +2961,8 @@
               high,
               low,
               price,
+              prevClose: prev,
+              chgPct,
               volume: Math.round(volRaw),
             };
             got.gc = true;
@@ -2790,6 +3023,8 @@
               high: d.high,
               low: d.low,
               price: d.price,
+              prevClose: d.prev,
+              chgPct: d.chgPct,
               volume: Math.round(d.volRaw * 100),
             };
             got.etf518880 = true;
@@ -2808,6 +3043,8 @@
               high: d.high,
               low: d.low,
               price: d.price,
+              prevClose: d.prev,
+              chgPct: d.chgPct,
               volume: Math.round(d.volRaw),
             };
             got.shfe = true;
@@ -2835,6 +3072,8 @@
               high: d.high,
               low: d.low,
               price: d.price,
+              prevClose: d.prev,
+              chgPct: d.chgPct,
               volume: 0,
             };
             got.xau = true;
@@ -2853,6 +3092,8 @@
               high: d.high,
               low: d.low,
               price: d.price,
+              prevClose: d.prev,
+              chgPct: d.chgPct,
               volume: Math.round(d.volRaw),
             };
             got.gc = true;
@@ -2890,6 +3131,8 @@
             high: d.high,
             low: d.low,
             price: d.price,
+            prevClose: d.prev,
+            chgPct: d.chgPct,
             volume: d.volume,
           };
           got.etf518880 = true;
@@ -2910,6 +3153,8 @@
             high: d.high,
             low: d.low,
             price: d.price,
+            prevClose: d.prev,
+            chgPct: d.chgPct,
             volume: 0,
           };
           got.gc = true;
@@ -2930,6 +3175,8 @@
             high: d.high,
             low: d.low,
             price: d.price,
+            prevClose: d.prev,
+            chgPct: d.chgPct,
             volume: 0,
           };
           got.xau = true;
@@ -3063,6 +3310,7 @@
         if (src === state.source) return;
         state.source = src;
         state.contractCode = null;
+        state.userPickedContract = false;
         state.wingActiveStrike = null;
         state.unitMode = UNIT_CONFIG[src][0].id;
 
@@ -3089,6 +3337,7 @@
     });
 
     document.getElementById("contract-select").addEventListener("change", (e) => {
+      state.userPickedContract = true;
       state.contractCode = e.target.value;
       state.wingActiveStrike = null;
       renderContractControls();
@@ -3171,7 +3420,10 @@
     };
     document.getElementById("btn-open-cme").addEventListener("click", openCmeModal);
     document.getElementById("btn-empty-open-cme").addEventListener("click", openCmeModal);
-    document.getElementById("btn-refresh-live").addEventListener("click", () => fetchLiveQuotes(true));
+    document.getElementById("btn-refresh-live").addEventListener("click", () => {
+      fetchLiveQuotes(true);
+      fetchLiveMainContracts();
+    });
 
     document.getElementById("btn-open-guide").addEventListener("click", () => {
       document.getElementById("modal-guide").classList.add("open");
@@ -3356,8 +3608,9 @@
       renderTrendChart2();
       renderTrendCharts3And4();
 
-      // Immediately pull live real-time prices in browser & poll every 30s
+      // Immediately pull live real-time prices & live futures main contracts in browser, then poll every 30s
       fetchLiveQuotes(false);
+      fetchLiveMainContracts();
       startLivePolling();
     } catch (err) {
       document.getElementById("updated-at").textContent = "数据加载失败";

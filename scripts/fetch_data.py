@@ -172,6 +172,232 @@ def parse_int(val: Any, default: int = 0) -> int:
 # 1. Market Spot / Futures / ETF Quotes & 1-Year K-Line History
 # ---------------------------------------------------------------------------
 
+CME_MONTH_CODE_TO_NUM = {
+    "F": 1, "G": 2, "H": 3, "J": 4, "K": 5, "M": 6,
+    "N": 7, "Q": 8, "U": 9, "V": 10, "X": 11, "Z": 12,
+}
+COMEX_GOLD_MAIN_MONTHS = {2, 4, 6, 8, 12}
+
+
+def fetch_futures_main_contracts() -> Dict[str, str]:
+    """
+    Auto-detect the active futures main continuous contract (主连) directly from Eastmoney:
+    - COMEX GC (m:101): match GC00Y against GC{YY}{M} contracts (e.g. GC27G -> '2702')
+    - SHFE AU  (m:113): match aum   against au{YYMM} contracts (e.g. au2702)
+    """
+    out: Dict[str, str] = {}
+    em_hosts = ("push2.eastmoney.com", "push2delay.eastmoney.com")
+
+    def query_market(market_fs: str, pz: int = 80) -> List[Dict[str, Any]]:
+        for host in em_hosts:
+            url = (
+                f"https://{host}/api/qt/clist/get?pn=1&pz={pz}&po=1&np=1&fltt=2&invt=2"
+                f"&fid=f5&fs={market_fs}&fields=f2,f5,f12,f14,f18&_={int(time.time() * 1000)}"
+            )
+            for _ in range(2):
+                try:
+                    r = requests.get(url, headers=DEFAULT_HEADERS, timeout=8)
+                    if r.status_code == 200:
+                        rows = (r.json().get("data") or {}).get("diff") or []
+                        if rows:
+                            return rows
+                except Exception:
+                    pass
+                time.sleep(0.25)
+        return []
+
+    # 1. COMEX Gold (m:101)
+    rows_101 = query_market("m:101", 60)
+    gc_main_ref = None
+    gc_cands: List[Tuple[str, float, int, float]] = []
+    for row in rows_101:
+        code = str(row.get("f12") or "").strip().upper()
+        p = parse_float(row.get("f2"))
+        vol = parse_int(row.get("f5"))
+        prev = parse_float(row.get("f18"))
+        if code == "GC00Y":
+            gc_main_ref = (p, vol, prev)
+            continue
+        m = re.match(r"^GC(\d{2})([FGHJKMNQUVXZ])$", code)
+        if m and m.group(2) in CME_MONTH_CODE_TO_NUM:
+            yymm = f"{m.group(1)}{CME_MONTH_CODE_TO_NUM[m.group(2)]:02d}"
+            gc_cands.append((yymm, p, vol, prev))
+    if gc_cands:
+        matched = None
+        if gc_main_ref and gc_main_ref[1] > 0:
+            exact = [
+                c for c in gc_cands
+                if c[2] == gc_main_ref[1] and (gc_main_ref[0] <= 0 or abs(c[1] - gc_main_ref[0]) <= 0.5)
+            ]
+            if exact:
+                matched = max(exact, key=lambda c: c[2])[0]
+        if not matched and gc_main_ref and gc_main_ref[2] > 0:
+            by_prev = [c for c in gc_cands if abs(c[3] - gc_main_ref[2]) <= 0.2 and c[2] > 0]
+            if by_prev:
+                matched = max(by_prev, key=lambda c: c[2])[0]
+        if not matched:
+            matched = max(gc_cands, key=lambda c: c[2])[0]
+        out["cme_main"] = matched
+
+    # 2. SHFE Gold (m:113)
+    rows_113 = query_market("m:113", 100)
+    au_main_ref = None
+    au_cands: List[Tuple[str, float, int, float]] = []
+    for row in rows_113:
+        code = str(row.get("f12") or "").strip().lower()
+        p = parse_float(row.get("f2"))
+        vol = parse_int(row.get("f5"))
+        prev = parse_float(row.get("f18"))
+        if code == "aum":
+            au_main_ref = (p, vol, prev)
+            continue
+        if re.match(r"^au\d{4}$", code):
+            au_cands.append((code, p, vol, prev))
+    if au_cands:
+        matched = None
+        if au_main_ref and au_main_ref[1] > 0:
+            exact = [
+                c for c in au_cands
+                if c[2] == au_main_ref[1] and (au_main_ref[0] <= 0 or abs(c[1] - au_main_ref[0]) <= 0.5)
+            ]
+            if exact:
+                matched = max(exact, key=lambda c: c[2])[0]
+        if not matched and au_main_ref and au_main_ref[2] > 0:
+            by_prev = [c for c in au_cands if abs(c[3] - au_main_ref[2]) <= 0.1 and c[2] > 0]
+            if by_prev:
+                matched = max(by_prev, key=lambda c: c[2])[0]
+        if not matched:
+            matched = max(au_cands, key=lambda c: c[2])[0]
+        out["shfe_main"] = matched
+
+    if out:
+        print(f"[INFO] Live futures main contracts detected: {out}")
+    return out
+
+
+def fetch_eastmoney_quotes() -> Dict[str, Any]:
+    """Fetch live/latest quotes from Eastmoney (same source as browser live polling) so static cards align 100%."""
+    secids = "1.518880,113.aum,118.AUTD,122.XAU,101.GC00Y,133.USDCNH"
+    em_hosts = ("push2.eastmoney.com", "push2delay.eastmoney.com")
+    items: List[Dict[str, Any]] = []
+    for host in em_hosts:
+        url = (
+            f"https://{host}/api/qt/ulist.np/get?fltt=2&invt=2"
+            f"&fields=f2,f3,f4,f5,f12,f15,f16,f17,f18,f124&secids={secids}&_={int(time.time() * 1000)}"
+        )
+        for _ in range(2):
+            try:
+                r = requests.get(url, headers=DEFAULT_HEADERS, timeout=8)
+                if r.status_code == 200:
+                    diff = (r.json().get("data") or {}).get("diff") or []
+                    if diff:
+                        items = diff
+                        break
+            except Exception:
+                pass
+            time.sleep(0.25)
+        if items:
+            break
+
+    result: Dict[str, Any] = {}
+    for it in items:
+        code = str(it.get("f12") or "").upper()
+        price = parse_float(it.get("f2"))
+        if price <= 0:
+            continue
+        chg_pct = round(parse_float(it.get("f3")), 2)
+        chg = parse_float(it.get("f4"))
+        vol = parse_int(it.get("f5"))
+        high = parse_float(it.get("f15")) or price
+        low = parse_float(it.get("f16")) or price
+        open_p = parse_float(it.get("f17")) or price
+        prev_f18 = parse_float(it.get("f18"))
+        ts = parse_int(it.get("f124"))
+        dt_str = (
+            dt.datetime.fromtimestamp(ts, tz=CN_TZ).strftime("%Y-%m-%d")
+            if ts > 1_000_000_000
+            else dt.datetime.now(CN_TZ).strftime("%Y-%m-%d")
+        )
+        tm_str = (
+            dt.datetime.fromtimestamp(ts, tz=CN_TZ).strftime("%H:%M:%S")
+            if ts > 1_000_000_000
+            else ""
+        )
+
+        if code == "518880":
+            prev = prev_f18 or round(price - chg, 3)
+            result["etf518880"] = {
+                "name": "黄金ETF 华安",
+                "code": "518880",
+                "price": round(price, 3),
+                "prev_close": round(prev, 3),
+                "open": round(open_p, 3),
+                "high": round(high, 3),
+                "low": round(low, 3),
+                "change": round(chg, 3),
+                "change_pct": chg_pct,
+                "volume": vol * 100,
+                "date": dt_str,
+                "time": tm_str,
+            }
+        elif code == "AUM":
+            prev_settle = round(price - chg, 2) if chg != 0 else (prev_f18 or price)
+            result["au0"] = {
+                "price": round(price, 2),
+                "prev_settle": round(prev_settle, 2),
+                "prev_close": round(prev_f18 or prev_settle, 2),
+                "change": round(chg, 2),
+                "change_pct": chg_pct,
+                "open": round(open_p, 2),
+                "high": round(high, 2),
+                "low": round(low, 2),
+                "volume": vol,
+                "date": dt_str,
+            }
+        elif code == "AUTD":
+            prev = round(prev_f18 or (price - chg), 2)
+            result["autd"] = {
+                "price": round(price, 2),
+                "prev_close": prev,
+                "change": round(chg, 2),
+                "change_pct": chg_pct,
+                "high": round(high, 2),
+                "low": round(low, 2),
+                "date": dt_str,
+                "time": tm_str,
+            }
+        elif code == "XAU":
+            prev = round(prev_f18 or (price - chg), 2)
+            result["xau"] = {
+                "price": round(price, 2),
+                "prev_close": prev,
+                "change": round(chg, 2),
+                "change_pct": chg_pct,
+                "open": round(open_p, 2),
+                "high": round(high, 2),
+                "low": round(low, 2),
+                "date": dt_str,
+                "time": tm_str,
+            }
+        elif code == "GC00Y":
+            prev = round(prev_f18 or (price - chg), 2)
+            result["gc"] = {
+                "price": round(price, 2),
+                "prev_close": prev,
+                "change": round(chg, 2),
+                "change_pct": chg_pct,
+                "open": round(open_p, 2),
+                "high": round(high, 2),
+                "low": round(low, 2),
+                "date": dt_str,
+                "time": tm_str,
+            }
+        elif code == "USDCNH" and 4.0 < price < 12.0:
+            result["usdcny"] = {"rate": round(price, 4), "date": dt_str}
+
+    return result
+
+
 def fetch_sina_quotes() -> Dict[str, Any]:
     """Fetch live/latest XAU, COMEX GC, SHFE AU0, SGE Au(T+D), USD/CNY, 518880 from Sina."""
     url = "https://hq.sinajs.cn/list=hf_XAU,hf_GC,nf_AU0,gds_AUTD,fx_susdcny,sh518880"
@@ -364,35 +590,56 @@ def fetch_sina_global_futures_kline(symbol: str = "GC", limit: int = 200) -> Lis
         return []
 
 
-def fetch_eastmoney_kline(secid: str = "122.XAU", limit: int = 200) -> List[Dict[str, Any]]:
+def fetch_eastmoney_kline(
+    secid: str = "122.XAU",
+    limit: int = 200,
+    decimals: int = 2,
+    vol_scale: int = 1,
+) -> List[Dict[str, Any]]:
     url = (
         "https://push2his.eastmoney.com/api/qt/stock/kline/get"
         f"?secid={secid}&klt=101&fqt=0&lmt={limit}&end=20500101"
-        "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56"
+        "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f59,f60"
     )
-    try:
-        r = requests.get(url, headers=DEFAULT_HEADERS, timeout=15)
-        r.raise_for_status()
-        klines = (r.json().get("data") or {}).get("klines") or []
-        out = []
-        for line in klines[-limit:]:
-            parts = str(line).split(",")
-            if len(parts) < 6:
-                continue
-            d = parts[0][:10]
-            o = round(parse_float(parts[1]), 2)
-            c = round(parse_float(parts[2]), 2)
-            h = round(parse_float(parts[3]), 2)
-            l = round(parse_float(parts[4]), 2)
-            if c <= 0 or o <= 0:
-                continue
-            h = max(h, o, c)
-            l = min(l, o, c) if l > 0 else min(o, c)
-            out.append({"date": d, "open": o, "high": h, "low": l, "close": c, "volume": parse_int(parts[5])})
-        return out
-    except Exception as exc:
-        print(f"[WARN] Eastmoney K-line failed for {secid}: {exc}")
-        return []
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            r = requests.get(f"{url}&_={int(time.time() * 1000)}_{attempt}", headers=DEFAULT_HEADERS, timeout=12)
+            r.raise_for_status()
+            klines = (r.json().get("data") or {}).get("klines") or []
+            out = []
+            for line in klines[-limit:]:
+                parts = str(line).split(",")
+                if len(parts) < 6:
+                    continue
+                d = parts[0][:10]
+                o = round(parse_float(parts[1]), decimals)
+                c = round(parse_float(parts[2]), decimals)
+                h = round(parse_float(parts[3]), decimals)
+                l = round(parse_float(parts[4]), decimals)
+                if c <= 0 or o <= 0:
+                    continue
+                h = max(h, o, c)
+                l = min(l, o, c) if l > 0 else min(o, c)
+                bar: Dict[str, Any] = {
+                    "date": d,
+                    "open": o,
+                    "high": h,
+                    "low": l,
+                    "close": c,
+                    "volume": parse_int(parts[5]) * vol_scale,
+                }
+                if len(parts) >= 7 and parts[6] not in ("", "-", "--"):
+                    bar["chg_pct"] = round(parse_float(parts[6]), 2)
+                out.append(bar)
+            if out:
+                return out
+        except Exception as exc:
+            last_exc = exc
+        time.sleep(0.35)
+    if last_exc:
+        print(f"[WARN] Eastmoney K-line failed for {secid}: {last_exc}")
+    return []
 
 
 def fetch_yahoo_ohlcv(symbol: str, range_str: str = "1y") -> List[Dict[str, Any]]:
@@ -609,8 +856,13 @@ def fetch_shfe_day(date_str: str) -> Optional[Dict[str, Any]]:
             "strikes": strike_list,
         }
 
-    eligible = [c for c in contracts_summary.values() if c["days_to_expiry"] >= 7] or list(contracts_summary.values())
-    main_opt = max(eligible, key=lambda c: c["total_oi"])
+    # Align default/main contract with the actual SHFE futures main contract (highest futures OI, e.g. au2702),
+    # rather than letting an expiring near-month option (e.g. au2701) hijack the main-contract marker.
+    if main_fut and main_fut["code"] in contracts_summary:
+        main_opt = contracts_summary[main_fut["code"]]
+    else:
+        eligible = [c for c in contracts_summary.values() if c["days_to_expiry"] >= 15] or list(contracts_summary.values())
+        main_opt = max(eligible, key=lambda c: (c.get("futures_oi", 0), c["total_oi"]))
     mf = main_fut or fut_map.get(main_opt["code"]) or {}
 
     # Strict post-close guard: SHFE only populates SETTLEMENTPRICE after the 15:00 CST close settlement.
@@ -628,6 +880,7 @@ def fetch_shfe_day(date_str: str) -> Optional[Dict[str, Any]]:
         "main_fut_low": round(mf.get("low") or mf.get("close") or 0.0, 2),
         "main_fut_close": round(mf.get("close") or mf.get("settle") or 0.0, 2),
         "main_fut_settle": round(mf.get("settle") or mf.get("close") or 0.0, 2),
+        "main_fut_prev_settle": round(mf.get("prev_settle") or 0.0, 2),
         "main_fut_vol": mf.get("volume", 0),
         "total_call_oi": total_call_oi_all,
         "total_put_oi": total_put_oi_all,
@@ -694,6 +947,7 @@ def update_shfe_history(max_lookback_days: int = 115) -> Tuple[List[Dict[str, An
             "low": full["main_fut_low"],
             "close": full["main_fut_close"],
             "settle": full["main_fut_settle"],
+            "prev_settle": full.get("main_fut_prev_settle") or 0.0,
             "fut_vol": full["main_fut_vol"],
             "total_call_oi": full["total_call_oi"],
             "total_put_oi": full["total_put_oi"],
@@ -1502,6 +1756,38 @@ def archive_cme_uploads(default_trade_date: str, keep_latest_archives: int = 10)
     return archived
 
 
+def pick_cme_main_contract(
+    contracts_map: Dict[str, Dict[str, Any]],
+    preferred_code: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Pick the active COMEX Gold futures main continuous contract (主连):
+    1) Exact live match from Eastmoney GC00Y (e.g. '2702') when present in option contracts.
+    2) Otherwise COMEX active main delivery months (Feb/Apr/Jun/Aug/Dec) with DTE >= 15 by OI.
+    3) Final fallback: any contract with DTE >= 7 by OI.
+    """
+    if not contracts_map:
+        return None
+    if preferred_code and preferred_code in contracts_map:
+        return contracts_map[preferred_code]
+
+    def is_main_month(code: str) -> bool:
+        return len(code) == 4 and code.isdigit() and int(code[2:]) in COMEX_GOLD_MAIN_MONTHS
+
+    main_month_eligible = [
+        c for code, c in contracts_map.items()
+        if is_main_month(code) and (not isinstance(c.get("days_to_expiry"), int) or c["days_to_expiry"] >= 15)
+    ]
+    if main_month_eligible:
+        return max(main_month_eligible, key=lambda c: c.get("total_oi", 0))
+
+    eligible = [
+        c for c in contracts_map.values()
+        if isinstance(c.get("days_to_expiry"), int) and c["days_to_expiry"] >= 7
+    ]
+    return max(eligible or list(contracts_map.values()), key=lambda c: c.get("total_oi", 0))
+
+
 def update_cme_data(
     gc_price: float,
     gc_bars: List[Dict[str, Any]],
@@ -1509,6 +1795,7 @@ def update_cme_data(
     max_api_days: int = 4,
     skip_api: bool = False,
     force_refetch_dates: Optional[List[str]] = None,
+    cme_main_code: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Primary: Auto-fetch public zero-login CME Gold Options (192) API politely
@@ -1624,14 +1911,16 @@ def update_cme_data(
             fetched_full[d] = parsed
 
     # 3) Update rolling history_cme.json using authoritative full American Options totals (agg_totals)
+    latest_fetched_date = max(fetched_full.keys()) if fetched_full else ""
     for d, parsed in sorted(fetched_full.items()):
         cmap = parsed["contracts"]
         agg = parsed.get("agg_totals") or {}
         c_oi = agg.get("total_call_oi", sum(c["total_call_oi"] for c in cmap.values()))
         p_oi = agg.get("total_put_oi", sum(c["total_put_oi"] for c in cmap.values()))
         vol = agg.get("total_vol", sum(c["total_vol"] for c in cmap.values()))
-        eligible = [c for c in cmap.values() if isinstance(c.get("days_to_expiry"), int) and c["days_to_expiry"] >= 7]
-        main_c = max(eligible or list(cmap.values()), key=lambda c: c["total_oi"])
+        main_c = pick_cme_main_contract(cmap, preferred_code=cme_main_code if d == latest_fetched_date else None)
+        if not main_c:
+            continue
         hist_map[d] = {
             "date": d,
             "report_type": parsed.get("report_type") or td_flags.get(d) or hist_map.get(d, {}).get("report_type") or "F",
@@ -1664,8 +1953,7 @@ def update_cme_data(
             pmp = prev_mps.get(code)
             c["max_pain_chg"] = round(c["max_pain"] - pmp, 2) if (c["max_pain"] is not None and pmp is not None) else None
 
-    eligible = [c for c in latest_contracts.values() if isinstance(c.get("days_to_expiry"), int) and c["days_to_expiry"] >= 7]
-    main_c = max(eligible or list(latest_contracts.values()), key=lambda c: c["total_oi"])
+    main_c = pick_cme_main_contract(latest_contracts, preferred_code=cme_main_code) or next(iter(latest_contracts.values()))
     has_chg = any(any(s["call_chg"] != 0 or s["put_chg"] != 0 for s in c["strikes"]) for c in latest_contracts.values())
 
     tot_call_oi = latest_agg.get("total_call_oi", sum(c["total_call_oi"] for c in latest_contracts.values()))
@@ -1688,6 +1976,7 @@ def update_cme_data(
         "has_oi_change": has_chg,
         "underlying_price": round(gc_price, 2),
         "default_contract": main_c["code"],
+        "futures_main_contract": cme_main_code or main_c["code"],
         "total_call_oi": tot_call_oi,
         "total_put_oi": tot_put_oi,
         "total_call_chg": tot_call_chg,
@@ -1761,10 +2050,33 @@ def build_dashboard(
         except Exception:
             prev_dash = {}
 
-    sina = fetch_sina_quotes()
-    etf518880_bars = fetch_sina_etf_kline("sh518880", 200) or fetch_yahoo_ohlcv("518880.SS", "1y") or (prev_dash.get("trends", {}).get("etf518880") or [])
-    gc_bars = fetch_sina_global_futures_kline("GC", 200) or fetch_yahoo_ohlcv("GC=F", "1y") or (prev_dash.get("trends", {}).get("gc") or [])
-    xau_bars = fetch_sina_global_futures_kline("XAU", 200) or fetch_eastmoney_kline("122.XAU", 200) or (prev_dash.get("trends", {}).get("xau") or [])
+    sina_raw = fetch_sina_quotes()
+    em_quotes = fetch_eastmoney_quotes()
+    # Prefer Eastmoney quotes (identical source to browser live cards) with Sina seamless fallback
+    sina: Dict[str, Any] = {**sina_raw, **em_quotes}
+    live_main = fetch_futures_main_contracts()
+    cme_main_code = live_main.get("cme_main")
+    shfe_main_code = live_main.get("shfe_main")
+
+    # Prefer Eastmoney push2his daily K-lines (same vendor & exact official f59 chg_pct as top quote cards),
+    # seamlessly falling back to Sina / Yahoo / previous dashboard cache if unavailable.
+    etf518880_bars = (
+        fetch_eastmoney_kline("1.518880", 200, decimals=3, vol_scale=100)
+        or fetch_sina_etf_kline("sh518880", 200)
+        or fetch_yahoo_ohlcv("518880.SS", "1y")
+        or (prev_dash.get("trends", {}).get("etf518880") or [])
+    )
+    gc_bars = (
+        fetch_eastmoney_kline("101.GC00Y", 200, decimals=2)
+        or fetch_sina_global_futures_kline("GC", 200)
+        or fetch_yahoo_ohlcv("GC=F", "1y")
+        or (prev_dash.get("trends", {}).get("gc") or [])
+    )
+    xau_bars = (
+        fetch_eastmoney_kline("122.XAU", 200, decimals=2)
+        or fetch_sina_global_futures_kline("XAU", 200)
+        or (prev_dash.get("trends", {}).get("xau") or [])
+    )
     usdcny = (sina.get("usdcny") or {}).get("rate") or (prev_dash.get("quotes", {}).get("usdcny")) or 7.0
 
     xau_price = (sina.get("xau") or {}).get("price") or fetch_gold_api_xau() or (gc_bars[-1]["close"] if gc_bars else 0.0)
@@ -1780,10 +2092,16 @@ def build_dashboard(
         max_api_days=cme_max_days,
         skip_api=skip_cme_api,
         force_refetch_dates=cme_refetch_dates,
+        cme_main_code=cme_main_code,
     )
     # Preserve previous cme_options in dashboard.json if current host could not fetch fresh CME & no local file exists
     if cme_data is None and prev_dash.get("cme_options"):
         cme_data = prev_dash["cme_options"]
+        if isinstance(cme_data, dict) and cme_data.get("contracts"):
+            picked_prev_cme = pick_cme_main_contract(cme_data["contracts"], preferred_code=cme_main_code)
+            if picked_prev_cme:
+                cme_data["default_contract"] = picked_prev_cme["code"]
+                cme_data["futures_main_contract"] = cme_main_code or picked_prev_cme["code"]
 
     # Conversion ratios (used ONLY inside the option wing table's optional unit toggle)
     shfe_day_close_map = {r["date"]: (r["close"] or r["settle"]) for r in shfe_history if (r.get("close") or r.get("settle"))}
@@ -1818,53 +2136,81 @@ def build_dashboard(
     xau_hv_map = compute_hv_series(xau_bars, 20)
     cme_by_date = {r["date"]: r for r in cme_history}
 
-    shfe_trend = [
-        {
-            "date": r["date"],
-            "open": r["open"],
-            "high": r["high"],
-            "low": r["low"],
-            "close": r["close"],
-            "settle": r["settle"],
-            "volume": r["fut_vol"],
-            "hv": r.get("hv"),
-            "iv": r.get("atm_iv"),
-            "max_pain": r.get("max_pain"),
-            "opt_oi": r.get("total_oi"),
-            "opt_vol": r.get("total_vol"),
-            "pcr": r.get("pcr"),
-        }
-        for r in shfe_history[-150:]
-    ]
+    shfe_trend = []
+    shfe_slice_start = max(0, len(shfe_history) - 150)
+    for idx_i in range(shfe_slice_start, len(shfe_history)):
+        r = shfe_history[idx_i]
+        prev_settle = parse_float(r.get("prev_settle"))
+        if prev_settle <= 0 and idx_i > 0:
+            prev_settle = parse_float(shfe_history[idx_i - 1].get("settle")) or parse_float(shfe_history[idx_i - 1].get("close"))
+        chg_pct = round((r["close"] - prev_settle) / prev_settle * 100.0, 2) if (prev_settle > 0 and r.get("close")) else None
+        shfe_trend.append(
+            {
+                "date": r["date"],
+                "open": r["open"],
+                "high": r["high"],
+                "low": r["low"],
+                "close": r["close"],
+                "settle": r["settle"],
+                "chg_pct": chg_pct,
+                "volume": r["fut_vol"],
+                "hv": r.get("hv"),
+                "iv": r.get("atm_iv"),
+                "max_pain": r.get("max_pain"),
+                "opt_oi": r.get("total_oi"),
+                "opt_vol": r.get("total_vol"),
+                "pcr": r.get("pcr"),
+            }
+        )
 
-    etf518880_trend = [
-        {
-            "date": b["date"],
-            "open": b["open"],
-            "high": b["high"],
-            "low": b["low"],
-            "close": b["close"],
-            "volume": b["volume"],
-            "hv": etf518880_hv_map.get(b["date"]),
-        }
-        for b in etf518880_bars[-150:]
-    ]
+    def resolve_bar_chg_pct(bars_list: List[Dict[str, Any]], idx_i: int) -> Optional[float]:
+        b = bars_list[idx_i]
+        if b.get("chg_pct") is not None:
+            return round(float(b["chg_pct"]), 2)
+        if idx_i > 0:
+            pc = parse_float(bars_list[idx_i - 1].get("close"))
+            if pc > 0 and b.get("close"):
+                return round((b["close"] - pc) / pc * 100.0, 2)
+        return None
 
-    xau_trend = [
-        {
-            "date": b["date"],
-            "open": b["open"],
-            "high": b["high"],
-            "low": b["low"],
-            "close": b["close"],
-            "volume": 0,
-            "hv": xau_hv_map.get(b["date"]),
-        }
-        for b in xau_bars[-150:]
-    ]
+    etf518880_trend = []
+    etf_start = max(0, len(etf518880_bars) - 150)
+    for idx_i in range(etf_start, len(etf518880_bars)):
+        b = etf518880_bars[idx_i]
+        etf518880_trend.append(
+            {
+                "date": b["date"],
+                "open": b["open"],
+                "high": b["high"],
+                "low": b["low"],
+                "close": b["close"],
+                "chg_pct": resolve_bar_chg_pct(etf518880_bars, idx_i),
+                "volume": b["volume"],
+                "hv": etf518880_hv_map.get(b["date"]),
+            }
+        )
+
+    xau_trend = []
+    xau_start = max(0, len(xau_bars) - 150)
+    for idx_i in range(xau_start, len(xau_bars)):
+        b = xau_bars[idx_i]
+        xau_trend.append(
+            {
+                "date": b["date"],
+                "open": b["open"],
+                "high": b["high"],
+                "low": b["low"],
+                "close": b["close"],
+                "chg_pct": resolve_bar_chg_pct(xau_bars, idx_i),
+                "volume": 0,
+                "hv": xau_hv_map.get(b["date"]),
+            }
+        )
 
     gc_trend = []
-    for b in gc_bars[-150:]:
+    gc_start = max(0, len(gc_bars) - 150)
+    for idx_i in range(gc_start, len(gc_bars)):
+        b = gc_bars[idx_i]
         d = b["date"]
         cr = cme_by_date.get(d) or {}
         gc_trend.append(
@@ -1874,6 +2220,7 @@ def build_dashboard(
                 "high": b["high"],
                 "low": b["low"],
                 "close": b["close"],
+                "chg_pct": resolve_bar_chg_pct(gc_bars, idx_i),
                 "volume": b["volume"],
                 "hv": gc_hv_map.get(d),
                 "max_pain": cr.get("max_pain"),
@@ -1886,12 +2233,22 @@ def build_dashboard(
     today_cn_str = now_cn.strftime("%Y-%m-%d")
     prev_dash_date = str(prev_dash.get("updated_at") or "")[:10]
 
+    shfe_contracts_map = shfe_latest["contracts"] if shfe_latest else {}
+    shfe_default_contract = (
+        shfe_main_code
+        if (shfe_main_code and shfe_main_code in shfe_contracts_map)
+        else (shfe_latest["main_contract"] if shfe_latest else "")
+    )
+    shfe_main_short = re.sub(r"^au", "", shfe_default_contract, flags=re.I) if shfe_default_contract else ""
+    cme_main_short = cme_main_code or (cme_data.get("default_contract") if isinstance(cme_data, dict) else "") or ""
+
     shfe_options_obj: Dict[str, Any] = {
         "as_of": shfe_latest["date"] if shfe_latest else "",
         "has_oi_change": True,
         "underlying_price": au0_price,
         "spot_price": autd_price,
-        "default_contract": shfe_latest["main_contract"] if shfe_latest else "",
+        "default_contract": shfe_default_contract,
+        "futures_main_contract": shfe_main_code or shfe_default_contract,
         "atm_iv": shfe_latest["main_atm_iv"] if shfe_latest else None,
         "hv_20d": shfe_history[-1].get("hv") if shfe_history else None,
         "total_call_oi": shfe_latest["total_call_oi"] if shfe_latest else 0,
@@ -1899,7 +2256,7 @@ def build_dashboard(
         "total_oi": shfe_latest["total_oi"] if shfe_latest else 0,
         "total_vol": shfe_latest["total_vol"] if shfe_latest else 0,
         "pcr": shfe_latest["pcr"] if shfe_latest else 0.0,
-        "contracts": shfe_latest["contracts"] if shfe_latest else {},
+        "contracts": shfe_contracts_map,
     }
     shfe_options_obj["updated_date"] = resolve_option_updated_date(
         shfe_options_obj, prev_dash.get("shfe_options"), today_cn_str, prev_dash_date
@@ -1909,14 +2266,21 @@ def build_dashboard(
             cme_data, prev_dash.get("cme_options"), today_cn_str, prev_dash_date
         )
 
+    gc_quote = dict(sina.get("gc") or {"price": gc_price, "prev_close": gc_price, "change": 0.0, "change_pct": 0.0, "high": gc_price, "low": gc_price, "date": ""})
+    if cme_main_short:
+        gc_quote["main_contract"] = cme_main_short
+    au0_quote = dict(sina.get("au0") or {"price": au0_price, "prev_settle": au0_price, "change": 0.0, "change_pct": 0.0, "high": au0_price, "low": au0_price, "date": ""})
+    if shfe_main_short:
+        au0_quote["main_contract"] = shfe_main_short
+
     dashboard = {
         "updated_at": now_cn.strftime("%Y-%m-%d %H:%M"),
         "updated_at_iso": now_cn.isoformat(),
         "quotes": {
             "xau": sina.get("xau") or {"price": xau_price, "prev_close": xau_price, "change": 0.0, "change_pct": 0.0, "high": xau_price, "low": xau_price, "date": ""},
-            "gc": sina.get("gc") or {"price": gc_price, "prev_close": gc_price, "change": 0.0, "change_pct": 0.0, "high": gc_price, "low": gc_price, "date": ""},
+            "gc": gc_quote,
             "intl_basis": round(gc_price - xau_price, 2),
-            "au0": sina.get("au0") or {"price": au0_price, "prev_settle": au0_price, "change": 0.0, "change_pct": 0.0, "high": au0_price, "low": au0_price, "date": ""},
+            "au0": au0_quote,
             "autd": sina.get("autd") or {"price": autd_price, "prev_close": autd_price, "change": 0.0, "change_pct": 0.0, "high": autd_price, "low": autd_price, "date": ""},
             "cn_basis": round(au0_price - autd_price, 2),
             "usdcny": usdcny,
