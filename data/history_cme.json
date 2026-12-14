@@ -884,8 +884,8 @@
   {
     "date": "2026-12-09",
     "report_type": "F",
-    "main_contract": "2701",
-    "max_pain": 3820.0,
+    "main_contract": "2702",
+    "max_pain": 3880.0,
     "total_call_oi": 421591,
     "total_put_oi": 228187,
     "total_oi": 649778,
@@ -910,8 +910,8 @@
   {
     "date": "2026-12-10",
     "report_type": "F",
-    "main_contract": "2701",
-    "max_pain": 3820.0,
+    "main_contract": "2702",
+    "max_pain": 3875.0,
     "total_call_oi": 421365,
     "total_put_oi": 231473,
     "total_oi": 652838,
@@ -936,8 +936,8 @@
   {
     "date": "2026-12-11",
     "report_type": "P",
-    "main_contract": "2701",
-    "max_pain": 3815.0,
+    "main_contract": "2702",
+    "max_pain": 3875.0,
     "total_call_oi": 426589,
     "total_put_oi": 232679,
     "total_oi": 659268,
