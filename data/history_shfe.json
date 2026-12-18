@@ -2145,5 +2145,31 @@
       "au2708": 832.0
     },
     "hv": 30.1
+  },
+  {
+    "date": "2026-12-18",
+    "main_contract": "au2702",
+    "max_pain": 800.0,
+    "atm_iv": 23.79,
+    "open": 798.52,
+    "high": 805.0,
+    "low": 792.82,
+    "close": 794.08,
+    "settle": 797.54,
+    "prev_settle": 790.6,
+    "fut_vol": 267185,
+    "total_call_oi": 56741,
+    "total_put_oi": 51836,
+    "total_oi": 108577,
+    "total_vol": 200140,
+    "pcr": 0.9136,
+    "contract_max_pains": {
+      "au2701": 800.0,
+      "au2702": 800.0,
+      "au2704": 808.0,
+      "au2706": 808.0,
+      "au2708": 832.0
+    },
+    "hv": 25.05
   }
 ]
