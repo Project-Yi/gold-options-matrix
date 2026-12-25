@@ -1143,7 +1143,7 @@
   },
   {
     "date": "2026-12-23",
-    "report_type": "P",
+    "report_type": "F",
     "main_contract": "2702",
     "max_pain": 3850.0,
     "total_call_oi": 458171,
